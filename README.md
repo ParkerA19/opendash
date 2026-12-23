@@ -44,13 +44,15 @@ Sign-in is a one-time code sent by email. No email service is connected yet,
 so in development the code is printed in the website's server log, and
 `AUTH_DEV_OTP` in `.env` fixes it to one value. The seed creates these people:
 
-| Email                 | Role                               |
-| --------------------- | ---------------------------------- |
-| `dana@opendash.test`  | Customer                           |
-| `luna@opendash.test`  | Restaurant staff at Luna's Kitchen |
-| `sam@opendash.test`   | Courier                            |
-| `alex@opendash.test`  | Courier                            |
-| `admin@opendash.test` | Co-op admin                        |
+| Email                                        | Role                                |
+| -------------------------------------------- | ----------------------------------- |
+| `dana@opendash.test`                         | Customer                            |
+| `luna@opendash.test`                         | Restaurant staff at Luna's Kitchen  |
+| `sam@opendash.test`                          | Courier with a week of deliveries   |
+| `alex@opendash.test`                         | Courier                             |
+| `priya@opendash.test`                        | Courier in the middle of a delivery |
+| `maya@opendash.test`, `jordan@opendash.test` | More customers                      |
+| `admin@opendash.test`                        | Co-op admin                         |
 
 Any other email address signs in as a new customer.
 

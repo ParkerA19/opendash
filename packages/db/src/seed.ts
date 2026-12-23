@@ -1,10 +1,10 @@
 /**
- * Fills a development database with one co-op, four restaurants and four
- * people, one for each role. Run with `pnpm db:seed`. It wipes the app's
+ * Fills a development database with one co-op, four restaurants, a person
+ * for each role and a spread of sample orders at every stage. Run with `pnpm db:seed`. It wipes the app's
  * tables first, so it refuses to run against anything but a local database
  * unless SEED_ALLOW_REMOTE=1 is set.
  */
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "./client";
 import * as s from "./schema";
@@ -46,8 +46,16 @@ async function main() {
       person("seed-admin", "Ada Admin", "admin@opendash.test", "555-0100"),
       person("seed-courier", "Sam Okafor", "sam@opendash.test", "555-0101"),
       person("seed-courier-2", "Alex Tran", "alex@opendash.test", "555-0102"),
+      person("seed-courier-3", "Priya Nair", "priya@opendash.test", "555-0107"),
       person("seed-staff", "Luna Reyes", "luna@opendash.test", "555-0103"),
       person("seed-customer", "Dana Rivera", "dana@opendash.test", "555-0104"),
+      person("seed-customer-2", "Maya Chen", "maya@opendash.test", "555-0105"),
+      person(
+        "seed-customer-3",
+        "Jordan Lee",
+        "jordan@opendash.test",
+        "555-0106",
+      ),
     ]);
 
   const [coop] = await db
@@ -60,15 +68,18 @@ async function main() {
     .returning();
   if (!coop) throw new Error("coop not created");
   const coopId = coop.id;
+  const fees = coop;
 
   await db.insert(s.coopMember).values([
     { userId: "seed-admin", coopId, role: "admin" },
     { userId: "seed-courier", coopId, role: "courier" },
     { userId: "seed-courier-2", coopId, role: "courier" },
+    { userId: "seed-courier-3", coopId, role: "courier" },
   ]);
   await db.insert(s.courierProfile).values([
-    { userId: "seed-courier", coopId, vehicle: "bike" },
-    { userId: "seed-courier-2", coopId, vehicle: "car" },
+    { userId: "seed-courier", coopId, vehicle: "bike", state: "available" },
+    { userId: "seed-courier-2", coopId, vehicle: "car", state: "available" },
+    { userId: "seed-courier-3", coopId, vehicle: "scooter", state: "busy" },
   ]);
   await db.insert(s.address).values({
     userId: "seed-customer",
@@ -295,7 +306,7 @@ async function main() {
     .insert(s.restaurantStaff)
     .values({ userId: "seed-staff", restaurantId: luna.id, role: "owner" });
 
-  await addRestaurant({
+  const greenBowl = await addRestaurant({
     name: "Green Bowl",
     slug: "green-bowl",
     cuisine: "Salads and grain bowls",
@@ -321,7 +332,7 @@ async function main() {
       },
     ],
   });
-  await addRestaurant({
+  const noodleBar = await addRestaurant({
     name: "Noodle Bar 9",
     slug: "noodle-bar-9",
     cuisine: "Noodles and dumplings",
@@ -369,12 +380,410 @@ async function main() {
     ],
   });
 
+  // ------------------------------------------------------- Sample orders
+  // Written straight into the tables, following the same rules the app uses
+  // when an order is placed, accepted, claimed and delivered.
+  const customers = {
+    dana: {
+      id: "seed-customer",
+      name: "Dana Rivera",
+      phone: "555-0104",
+      line1: "412 Alder St",
+      line2: "Apt 3",
+      notes: "Gate code 4410. Leave at the door.",
+    },
+    maya: {
+      id: "seed-customer-2",
+      name: "Maya Chen",
+      phone: "555-0105",
+      line1: "77 Linden St",
+      line2: null,
+      notes: "Blue house, side door.",
+    },
+    jordan: {
+      id: "seed-customer-3",
+      name: "Jordan Lee",
+      phone: "555-0106",
+      line1: "1530 Webster St",
+      line2: "Unit 12",
+      notes: null,
+    },
+  };
+  const minutesAgo = (m: number) => new Date(Date.now() - m * 60 * 1000);
+
+  type Stage =
+    | "placed"
+    | "accepted"
+    | "ready"
+    | "claimed"
+    | "picked_up"
+    | "delivered";
+
+  async function addOrder(input: {
+    restaurant: typeof luna;
+    customer: keyof typeof customers;
+    items: [name: string, quantity: number][];
+    tipCents: number;
+    stage: Stage;
+    /** Minutes since the order was placed. */
+    placedAgo: number;
+    courierId?: string;
+  }) {
+    const r = input.restaurant;
+    const c = customers[input.customer];
+    const placedAt = minutesAgo(input.placedAgo);
+    // Each later step happens a few minutes after the one before it.
+    const at = (step: number) =>
+      new Date(Math.min(placedAt.getTime() + step * 8 * 60 * 1000, Date.now()));
+
+    const lines = [];
+    for (const [name, quantity] of input.items) {
+      const item = await db.query.menuItem.findFirst({
+        where: and(
+          eq(s.menuItem.restaurantId, r.id),
+          eq(s.menuItem.name, name),
+        ),
+      });
+      if (!item) throw new Error(`No menu item called ${name}`);
+      lines.push({ item, quantity });
+    }
+    const subtotalCents = lines.reduce(
+      (sum, l) => sum + l.item.priceCents * l.quantity,
+      0,
+    );
+    const deliveryFeeCents = fees.deliveryFeeCents;
+    const serviceFeeCents = Math.round(
+      (subtotalCents * fees.serviceFeeBps) / 10000,
+    );
+    const totalCents =
+      subtotalCents + deliveryFeeCents + serviceFeeCents + input.tipCents;
+    const cardFeeCents = Math.round(totalCents * 0.029) + 30;
+
+    const stages: Stage[] = [
+      "placed",
+      "accepted",
+      "ready",
+      "claimed",
+      "picked_up",
+      "delivered",
+    ];
+    const reached = (stage: Stage) =>
+      stages.indexOf(input.stage) >= stages.indexOf(stage);
+    const orderStatus = input.stage === "claimed" ? "ready" : input.stage;
+
+    const [o] = await db
+      .insert(s.order)
+      .values({
+        coopId,
+        customerId: c.id,
+        restaurantId: r.id,
+        status: orderStatus,
+        customerName: c.name,
+        customerPhone: c.phone,
+        dropoffLine1: c.line1,
+        dropoffLine2: c.line2,
+        dropoffCity: "Oakland",
+        dropoffState: "CA",
+        dropoffPostalCode: "94607",
+        dropoffNotes: c.notes,
+        subtotalCents,
+        deliveryFeeCents,
+        serviceFeeCents,
+        tipCents: input.tipCents,
+        totalCents,
+        placedAt,
+        estimatedReadyAt: reached("accepted")
+          ? new Date(placedAt.getTime() + 25 * 60 * 1000)
+          : null,
+        createdAt: placedAt,
+      })
+      .returning();
+    if (!o) throw new Error("order not created");
+
+    await db.insert(s.orderItem).values(
+      lines.map((l) => ({
+        orderId: o.id,
+        menuItemId: l.item.id,
+        name: l.item.name,
+        unitPriceCents: l.item.priceCents,
+        quantity: l.quantity,
+      })),
+    );
+    await db.insert(s.payment).values({
+      orderId: o.id,
+      provider: "test",
+      providerPaymentId: `test_seed_${o.number}`,
+      amountCents: totalCents,
+      processingFeeCents: cardFeeCents,
+      status: "succeeded",
+      createdAt: placedAt,
+    });
+
+    const courierId = reached("claimed") ? (input.courierId ?? null) : null;
+    await db.insert(s.ledgerEntry).values([
+      {
+        orderId: o.id,
+        recipientType: "restaurant",
+        recipientId: r.id,
+        amountCents: subtotalCents,
+        reason: "food",
+      },
+      {
+        orderId: o.id,
+        recipientType: "courier",
+        recipientId: courierId,
+        amountCents: deliveryFeeCents,
+        reason: "delivery_fee",
+      },
+      {
+        orderId: o.id,
+        recipientType: "courier",
+        recipientId: courierId,
+        amountCents: input.tipCents,
+        reason: "tip",
+      },
+      {
+        orderId: o.id,
+        recipientType: "coop",
+        recipientId: coopId,
+        amountCents: serviceFeeCents - cardFeeCents,
+        reason: "service_fee",
+      },
+      {
+        orderId: o.id,
+        recipientType: "processor",
+        recipientId: "test",
+        amountCents: cardFeeCents,
+        reason: "processing_fee",
+      },
+    ]);
+
+    const events: (typeof s.orderEvent.$inferInsert)[] = [
+      {
+        orderId: o.id,
+        subject: "order",
+        fromStatus: "pending_payment",
+        toStatus: "placed",
+        actorId: c.id,
+        createdAt: placedAt,
+      },
+    ];
+    const orderStep = (from: string, to: string, step: number, actor: string) =>
+      events.push({
+        orderId: o.id,
+        subject: "order",
+        fromStatus: from,
+        toStatus: to,
+        actorId: actor,
+        createdAt: at(step),
+      });
+    if (reached("accepted")) orderStep("placed", "accepted", 1, "seed-staff");
+    if (reached("ready")) orderStep("accepted", "ready", 2, "seed-staff");
+
+    if (reached("accepted")) {
+      const pickup = await db.query.address.findFirst({
+        where: eq(s.address.id, r.addressId),
+      });
+      if (!pickup) throw new Error("restaurant has no address");
+      const deliveryStatus = !reached("claimed")
+        ? "open"
+        : (input.stage as "claimed" | "picked_up" | "delivered");
+      const [d] = await db
+        .insert(s.delivery)
+        .values({
+          coopId,
+          orderId: o.id,
+          courierId,
+          status: deliveryStatus,
+          pickupName: r.name,
+          pickupPhone: r.phone,
+          pickupLine1: pickup.line1,
+          pickupCity: pickup.city,
+          pickupLat: pickup.lat,
+          pickupLng: pickup.lng,
+          dropoffName: c.name,
+          dropoffPhone: c.phone,
+          dropoffLine1: c.line1,
+          dropoffLine2: c.line2,
+          dropoffCity: "Oakland",
+          dropoffNotes: c.notes,
+          courierPayCents: deliveryFeeCents + input.tipCents,
+          claimedAt: reached("claimed") ? at(2) : null,
+          pickedUpAt: reached("picked_up") ? at(3) : null,
+          deliveredAt: reached("delivered") ? at(4) : null,
+          createdAt: at(1),
+        })
+        .returning();
+      if (!d) throw new Error("delivery not created");
+      const deliveryStep = (from: string | null, to: string, step: number) =>
+        events.push({
+          orderId: o.id,
+          deliveryId: d.id,
+          subject: "delivery",
+          fromStatus: from,
+          toStatus: to,
+          actorId: to === "open" ? "seed-staff" : courierId,
+          createdAt: at(step),
+        });
+      deliveryStep(null, "open", 1);
+      if (reached("claimed")) deliveryStep("open", "claimed", 2);
+      if (reached("picked_up")) {
+        deliveryStep("claimed", "picked_up", 3);
+        orderStep("ready", "picked_up", 3, courierId ?? "seed-staff");
+      }
+      if (reached("delivered")) {
+        deliveryStep("picked_up", "delivered", 4);
+        orderStep("picked_up", "delivered", 4, courierId ?? "seed-staff");
+      }
+    }
+  }
+
+  const sam = "seed-courier";
+  const alex = "seed-courier-2";
+  const priya = "seed-courier-3";
+  const day = 24 * 60;
+  // Sam's past week, oldest first.
+  await addOrder({
+    restaurant: luna,
+    customer: "maya",
+    items: [
+      ["Carnitas taco", 3],
+      ["Horchata", 1],
+    ],
+    tipCents: 400,
+    stage: "delivered",
+    placedAgo: 5 * day + 90,
+    courierId: sam,
+  });
+  await addOrder({
+    restaurant: noodleBar,
+    customer: "jordan",
+    items: [["Dan dan noodles", 2]],
+    tipCents: 500,
+    stage: "delivered",
+    placedAgo: 4 * day + 30,
+    courierId: sam,
+  });
+  await addOrder({
+    restaurant: greenBowl,
+    customer: "dana",
+    items: [
+      ["Harvest bowl", 1],
+      ["Miso tofu bowl", 1],
+    ],
+    tipCents: 350,
+    stage: "delivered",
+    placedAgo: 2 * day + 200,
+    courierId: sam,
+  });
+  await addOrder({
+    restaurant: luna,
+    customer: "jordan",
+    items: [
+      ["Mushroom taco", 4],
+      ["Chips and salsa", 1],
+    ],
+    tipCents: 600,
+    stage: "delivered",
+    placedAgo: day + 60,
+    courierId: sam,
+  });
+  await addOrder({
+    restaurant: noodleBar,
+    customer: "maya",
+    items: [["Pork dumplings", 2]],
+    tipCents: 300,
+    stage: "delivered",
+    placedAgo: day + 20,
+    courierId: alex,
+  });
+  // Earlier today.
+  await addOrder({
+    restaurant: greenBowl,
+    customer: "maya",
+    items: [["Miso tofu bowl", 2]],
+    tipCents: 450,
+    stage: "delivered",
+    placedAgo: 170,
+    courierId: sam,
+  });
+  await addOrder({
+    restaurant: luna,
+    customer: "dana",
+    items: [
+      ["Carnitas taco", 2],
+      ["Rice and beans", 1],
+      ["Agua fresca", 2],
+    ],
+    tipCents: 500,
+    stage: "delivered",
+    placedAgo: 95,
+    courierId: sam,
+  });
+  // Happening now.
+  await addOrder({
+    restaurant: noodleBar,
+    customer: "jordan",
+    items: [
+      ["Dan dan noodles", 1],
+      ["Pork dumplings", 1],
+    ],
+    tipCents: 400,
+    stage: "picked_up",
+    placedAgo: 34,
+    courierId: priya,
+  });
+  await addOrder({
+    restaurant: luna,
+    customer: "maya",
+    items: [
+      ["Mushroom taco", 2],
+      ["Chips and salsa", 1],
+    ],
+    tipCents: 300,
+    stage: "ready",
+    placedAgo: 22,
+  });
+  await addOrder({
+    restaurant: greenBowl,
+    customer: "jordan",
+    items: [["Harvest bowl", 2]],
+    tipCents: 500,
+    stage: "accepted",
+    placedAgo: 12,
+  });
+  await addOrder({
+    restaurant: noodleBar,
+    customer: "dana",
+    items: [
+      ["Dan dan noodles", 2],
+      ["Pork dumplings", 1],
+    ],
+    tipCents: 650,
+    stage: "accepted",
+    placedAgo: 8,
+  });
+  await addOrder({
+    restaurant: luna,
+    customer: "dana",
+    items: [
+      ["Carnitas taco", 3],
+      ["Horchata", 2],
+    ],
+    tipCents: 400,
+    stage: "placed",
+    placedAgo: 2,
+  });
+
   console.log("Seeded. Sign in with any of these emails:");
   console.log("  admin@opendash.test  (co-op admin)");
   console.log("  luna@opendash.test   (restaurant staff, Luna's Kitchen)");
   console.log("  sam@opendash.test    (courier)");
   console.log("  alex@opendash.test   (courier)");
+  console.log("  priya@opendash.test  (courier, mid-delivery)");
   console.log("  dana@opendash.test   (customer)");
+  console.log("  maya@opendash.test   (customer)");
+  console.log("  jordan@opendash.test (customer)");
   process.exit(0);
 }
 

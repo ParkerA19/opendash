@@ -99,7 +99,7 @@ void test("an order goes from checkout to delivered and the money adds up", asyn
   await assert.rejects(nobody.order.byId({ id: placed.id }));
 
   // No delivery exists until the restaurant accepts.
-  assert.equal((await sam.courier.home()).open.length, 0);
+  const before = new Set((await sam.courier.home()).open.map((d) => d.id));
   await assert.rejects(
     sam.kitchen.accept({ orderId: placed.id, readyInMinutes: 20 }),
   );
@@ -110,11 +110,11 @@ void test("an order goes from checkout to delivered and the money adds up", asyn
   );
 
   // Both couriers see it; only the first claim wins.
-  const open = (await sam.courier.home()).open;
+  const open = (await sam.courier.home()).open.filter((d) => !before.has(d.id));
   assert.equal(open.length, 1);
-  assert.equal(open[0]?.payCents, 700);
   const first = open[0];
   assert.ok(first);
+  assert.equal(first.payCents, 700);
   assert.equal(first.dropoffStreet, "Alder St");
   const deliveryId = first.id;
   await sam.courier.claim({ deliveryId });

@@ -10,17 +10,28 @@ import {
   Text,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { formatCents } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, signOut, trpc } from "~/utils/api";
-import { Body, Button, Card, Chip, colors, Muted, timeOf, Title } from "./ui";
+import {
+  Body,
+  Button,
+  Card,
+  Chip,
+  colors,
+  Muted,
+  Screen,
+  timeOf,
+  Title,
+} from "./ui";
 
 type Home = RouterOutputs["courier"]["home"];
 type Active = NonNullable<RouterOutputs["courier"]["active"]>;
+
+const scrollContent = { gap: 16, paddingHorizontal: 20, paddingBottom: 32 };
 
 function refreshCourier() {
   return queryClient.invalidateQueries({ queryKey: trpc.courier.pathKey() });
@@ -99,7 +110,7 @@ function Deliveries({ home, refetching }: { home: Home; refetching: boolean }) {
 
   return (
     <ScrollView
-      contentContainerClassName="gap-4 px-5 pb-8"
+      contentContainerStyle={scrollContent}
       refreshControl={
         <RefreshControl
           refreshing={refetching}
@@ -228,7 +239,7 @@ function ActiveDelivery({ job }: { job: Active }) {
 
   return (
     <>
-      <ScrollView contentContainerClassName="gap-4 px-5 pb-6">
+      <ScrollView contentContainerStyle={scrollContent}>
         <View className="flex-row items-center justify-between">
           <Chip tone="green">
             {atPickup ? "Step 1 of 2 · Pick up" : "Step 2 of 2 · Drop off"}
@@ -281,7 +292,10 @@ function ActiveDelivery({ job }: { job: Active }) {
         )}
       </ScrollView>
 
-      <View className="border-border gap-2 border-t px-5 pt-4 pb-2">
+      <View
+        className="border-border gap-2 border-t pt-4 pb-2"
+        style={{ paddingHorizontal: 20 }}
+      >
         {atPickup ? (
           <>
             <Button
@@ -327,7 +341,7 @@ function ActiveDelivery({ job }: { job: Active }) {
 function Earnings({ home }: { home: Home }) {
   const history = useQuery(trpc.courier.history.queryOptions());
   return (
-    <ScrollView contentContainerClassName="gap-4 px-5 pb-8">
+    <ScrollView contentContainerStyle={scrollContent}>
       <View className="bg-accent rounded-2xl p-4">
         <Muted>Earned today</Muted>
         <Text className="text-foreground text-3xl font-bold">
@@ -401,8 +415,8 @@ export function CourierApp({ name }: { name: string }) {
   const job = active.data;
 
   return (
-    <SafeAreaView className="bg-background flex-1" edges={["top", "bottom"]}>
-      <View className="px-5 pt-2 pb-4">
+    <Screen>
+      <View style={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 16 }}>
         <Muted>{home.data?.coopName ?? " "}</Muted>
         <Title>
           {job
@@ -470,6 +484,6 @@ export function CourierApp({ name }: { name: string }) {
           </View>
         </>
       )}
-    </SafeAreaView>
+    </Screen>
   );
 }

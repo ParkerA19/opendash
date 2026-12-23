@@ -1,5 +1,6 @@
 import type { PressableProps, TextProps, ViewProps } from "react-native";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 function cx(...parts: (string | false | null | undefined)[]) {
   return parts.filter(Boolean).join(" ");
@@ -13,6 +14,25 @@ export const colors = {
   green: "#0A6B3D",
   tint: "#E6F2EA",
 };
+
+/** A full screen that keeps its content clear of the notch and home bar. */
+export function Screen({
+  className,
+  style,
+  ...props
+}: ViewProps & { className?: string }) {
+  const insets = useSafeAreaInsets();
+  return (
+    <View
+      {...props}
+      className={cx("bg-background", className)}
+      style={[
+        { flex: 1, paddingTop: insets.top, paddingBottom: insets.bottom },
+        style,
+      ]}
+    />
+  );
+}
 
 export function Title({
   className,

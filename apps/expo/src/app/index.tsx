@@ -1,10 +1,9 @@
 import { ActivityIndicator, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 import { Redirect } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 
 import { CourierApp } from "~/components/courier";
-import { Body, Button, colors, Muted, Title } from "~/components/ui";
+import { Body, Button, colors, Muted, Screen, Title } from "~/components/ui";
 import { signOut, trpc } from "~/utils/api";
 import { authClient } from "~/utils/auth";
 
@@ -26,20 +25,20 @@ export default function Index() {
 
   if (me.error || !me.data) {
     return (
-      <SafeAreaView className="bg-background flex-1 justify-center gap-4 px-6">
+      <Screen className="justify-center gap-4 px-6">
         <Title>We couldn’t reach the server</Title>
         <Muted className="text-base">
           Check your connection, then try again.
         </Muted>
         <Button label="Try again" onPress={() => void me.refetch()} />
         <Button label="Sign out" variant="quiet" onPress={signOut} />
-      </SafeAreaView>
+      </Screen>
     );
   }
 
   if (!me.data.roles.courier) {
     return (
-      <SafeAreaView className="bg-background flex-1 justify-center gap-4 px-6">
+      <Screen className="justify-center gap-4 px-6">
         <Title>This app is for couriers</Title>
         <Body>
           You are signed in as {me.data.email}, which isn’t a courier account
@@ -54,7 +53,7 @@ export default function Index() {
           onPress={() => void me.refetch()}
         />
         <Button label="Sign out" variant="quiet" onPress={signOut} />
-      </SafeAreaView>
+      </Screen>
     );
   }
 

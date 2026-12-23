@@ -30,17 +30,57 @@ Requires Node 22.21 or newer and pnpm 10.19 or newer (see `package.json#engines`
 ```bash
 pnpm i
 cp .env.example .env
-pnpm dev
+createdb opendash_dev        # a local Postgres database
+pnpm db:push                 # create the tables
+pnpm db:seed                 # one co-op, four restaurants, five test people
+pnpm -F @opendash/nextjs dev # the website, on http://localhost:3000
 ```
 
-The project needs a Postgres database. For local development:
+`POSTGRES_URL` in `.env` points at the database, as shown in `.env.example`.
+
+### Signing in while developing
+
+Sign-in is a one-time code sent by email. No email service is connected yet,
+so in development the code is printed in the website's server log, and
+`AUTH_DEV_OTP` in `.env` fixes it to one value. The seed creates these people:
+
+| Email                 | Role                               |
+| --------------------- | ---------------------------------- |
+| `dana@opendash.test`  | Customer                           |
+| `luna@opendash.test`  | Restaurant staff at Luna's Kitchen |
+| `sam@opendash.test`   | Courier                            |
+| `alex@opendash.test`  | Courier                            |
+| `admin@opendash.test` | Co-op admin                        |
+
+Any other email address signs in as a new customer.
+
+### The courier phone app
+
+The app in `apps/expo` talks to the website's server, so start the website
+first.
 
 ```bash
-createdb opendash_dev
-pnpm -F @opendash/db push
+cd apps/expo
+pnpm ios   # builds and opens the app in the iOS simulator
 ```
 
-Set `POSTGRES_URL` in `.env` to point at it, as shown in `.env.example`.
+### What is where
+
+- Customers order on the website: `/`, `/r/[slug]`, `/checkout`, `/orders`.
+- Restaurant staff use `/kitchen` (orders) and `/kitchen/menu`.
+- Co-op admins use `/admin` (live orders) and `/admin/setup` (fees, restaurants, couriers).
+- Couriers use the phone app.
+
+Payments run through a test provider that approves every charge and moves no
+money. See `packages/api/src/lib/payments.ts`.
+
+### Checks
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm -F @opendash/api test   # runs an order end to end against the seeded database
+```
 
 ## License
 

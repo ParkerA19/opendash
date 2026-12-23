@@ -2,7 +2,7 @@ import type { BetterAuthOptions, BetterAuthPlugin } from "better-auth";
 import { expo } from "@better-auth/expo";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { oAuthProxy } from "better-auth/plugins";
+import { emailOTP } from "better-auth/plugins";
 
 import { db } from "@opendash/db/client";
 
@@ -10,34 +10,52 @@ export function initAuth<
   TExtraPlugins extends BetterAuthPlugin[] = [],
 >(options: {
   baseUrl: string;
-  productionUrl: string;
   secret: string | undefined;
-
-  discordClientId: string;
-  discordClientSecret: string;
+  /**
+   * Development only: a fixed sign-in code, so the app can be tried without
+   * an email service. Ignored when NODE_ENV is "production".
+   */
+  devOtp?: string;
+  /** Delivers the sign-in code. Defaults to printing it in the server log. */
+  sendOtp?: (input: { email: string; otp: string }) => Promise<void>;
   extraPlugins?: TExtraPlugins;
 }) {
+  const isProduction = process.env.NODE_ENV === "production";
+  const devOtp = isProduction ? undefined : options.devOtp;
+
   const config = {
     database: drizzleAdapter(db, {
       provider: "pg",
     }),
     baseURL: options.baseUrl,
     secret: options.secret,
+    user: {
+      additionalFields: {
+        phone: { type: "string", required: false },
+      },
+    },
     plugins: [
-      oAuthProxy({
-        productionURL: options.productionUrl,
+      emailOTP({
+        otpLength: 6,
+        expiresIn: 10 * 60,
+        ...(devOtp ? { generateOTP: () => devOtp } : {}),
+        async sendVerificationOTP({ email, otp }) {
+          if (options.sendOtp) {
+            await options.sendOtp({ email, otp });
+            return;
+          }
+          if (isProduction) {
+            throw new Error(
+              "No email service is configured to send sign-in codes.",
+            );
+          }
+          console.log(`[auth] Sign-in code for ${email}: ${otp}`);
+        },
       }),
       expo(),
       ...(options.extraPlugins ?? []),
     ],
-    socialProviders: {
-      discord: {
-        clientId: options.discordClientId,
-        clientSecret: options.discordClientSecret,
-        redirectURI: `${options.productionUrl}/api/auth/callback/discord`,
-      },
-    },
-    trustedOrigins: ["opendash://"],
+    trustedOrigins: ["opendash://", "exp://"],
     onAPIError: {
       onError(error, ctx) {
         console.error("BETTER AUTH API ERROR", error, ctx);

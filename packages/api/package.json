@@ -15,7 +15,8 @@
     "dev": "tsc",
     "format": "prettier --check . --ignore-path ../../.gitignore",
     "lint": "eslint --flag unstable_native_nodejs_ts_config",
-    "typecheck": "tsc --noEmit --emitDeclarationOnly false"
+    "typecheck": "tsc --noEmit --emitDeclarationOnly false",
+    "test": "dotenv -e ../../.env -- tsx --test src/flow.test.ts"
   },
   "dependencies": {
     "@opendash/auth": "workspace:*",
@@ -29,8 +30,10 @@
     "@opendash/eslint-config": "workspace:*",
     "@opendash/prettier-config": "workspace:*",
     "@opendash/tsconfig": "workspace:*",
+    "dotenv-cli": "^10.0.0",
     "eslint": "catalog:",
     "prettier": "catalog:",
+    "tsx": "^4.23.16",
     "typescript": "catalog:"
   },
   "prettier": "@opendash/prettier-config"

@@ -11,8 +11,7 @@ A [Turborepo](https://turborepo.com) monorepo using pnpm and TypeScript, started
 ```text
 apps
   ├─ expo             Phone app (Expo, React Native, NativeWind)
-  ├─ nextjs           Web app (Next.js, Tailwind CSS)
-  └─ tanstack-start   Alternative web app (TanStack Start)
+  └─ nextjs           Web app (Next.js, Tailwind CSS)
 packages
   ├─ api              tRPC router
   ├─ auth             Authentication with Better Auth

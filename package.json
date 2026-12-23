@@ -12,7 +12,7 @@
     "clean": "git clean -xdf node_modules",
     "clean:workspaces": "turbo run clean",
     "auth:generate": "pnpm -F @opendash/auth generate",
-    "db:push": "turbo -F @opendash/db push",
+    "db:push": "pnpm -F @opendash/db push",
     "db:studio": "turbo -F @opendash/db studio",
     "dev": "turbo watch dev --continue",
     "dev:next": "turbo watch dev -F @opendash/nextjs...",
@@ -25,7 +25,8 @@
     "typecheck": "turbo run typecheck",
     "ui-add": "turbo run ui-add",
     "android": "expo run:android",
-    "ios": "expo run:ios"
+    "ios": "expo run:ios",
+    "db:seed": "pnpm -F @opendash/db seed"
   },
   "devDependencies": {
     "@opendash/prettier-config": "workspace:*",

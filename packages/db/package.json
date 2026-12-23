@@ -26,7 +26,8 @@
     "push": "pnpm with-env drizzle-kit push",
     "studio": "pnpm with-env drizzle-kit studio",
     "typecheck": "tsc --noEmit --emitDeclarationOnly false",
-    "with-env": "dotenv -e ../../.env --"
+    "with-env": "dotenv -e ../../.env --",
+    "seed": "pnpm with-env tsx src/seed.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.44.7",
@@ -41,7 +42,9 @@
     "@types/node": "catalog:",
     "drizzle-kit": "^0.31.5",
     "eslint": "catalog:",
+    "pg": "^8.23.1",
     "prettier": "catalog:",
+    "tsx": "^4.23.16",
     "typescript": "catalog:"
   },
   "prettier": "@opendash/prettier-config"

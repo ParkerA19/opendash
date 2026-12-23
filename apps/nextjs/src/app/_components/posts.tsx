@@ -7,19 +7,19 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 
-import type { RouterOutputs } from "@acme/api";
-import { CreatePostSchema } from "@acme/db/schema";
-import { cn } from "@acme/ui";
-import { Button } from "@acme/ui/button";
+import type { RouterOutputs } from "@opendash/api";
+import { CreatePostSchema } from "@opendash/db/schema";
+import { cn } from "@opendash/ui";
+import { Button } from "@opendash/ui/button";
 import {
   Field,
   FieldContent,
   FieldError,
   FieldGroup,
   FieldLabel,
-} from "@acme/ui/field";
-import { Input } from "@acme/ui/input";
-import { toast } from "@acme/ui/toast";
+} from "@opendash/ui/field";
+import { Input } from "@opendash/ui/input";
+import { toast } from "@opendash/ui/toast";
 
 import { useTRPC } from "~/trpc/react";
 

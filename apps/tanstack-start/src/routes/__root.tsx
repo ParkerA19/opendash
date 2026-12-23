@@ -10,9 +10,9 @@ import {
 } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
 
-import type { AppRouter } from "@acme/api";
-import { ThemeProvider, ThemeToggle } from "@acme/ui/theme";
-import { Toaster } from "@acme/ui/toast";
+import type { AppRouter } from "@opendash/api";
+import { ThemeProvider, ThemeToggle } from "@opendash/ui/theme";
+import { Toaster } from "@opendash/ui/toast";
 
 import appCss from "~/styles.css?url";
 

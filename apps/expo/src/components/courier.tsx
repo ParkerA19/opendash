@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   Linking,
-  Pressable,
   RefreshControl,
   ScrollView,
   Switch,
@@ -15,18 +14,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { formatCents } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
-import { queryClient, signOut, trpc } from "~/utils/api";
-import {
-  Body,
-  Button,
-  Card,
-  Chip,
-  colors,
-  Muted,
-  Screen,
-  timeOf,
-  Title,
-} from "./ui";
+import { queryClient, trpc } from "~/utils/api";
+import { Header, Tabs } from "./header";
+import { Body, Button, Card, Chip, colors, Muted, Screen, timeOf } from "./ui";
 
 type Home = RouterOutputs["courier"]["home"];
 type Active = NonNullable<RouterOutputs["courier"]["active"]>;
@@ -292,10 +282,7 @@ function ActiveDelivery({ job }: { job: Active }) {
         )}
       </ScrollView>
 
-      <View
-        className="border-border gap-2 border-t pt-4 pb-2"
-        style={{ paddingHorizontal: 20 }}
-      >
+      <View className="border-border gap-2 border-t px-5 pt-4 pb-2">
         {atPickup ? (
           <>
             <Button
@@ -390,17 +377,16 @@ function Earnings({ home }: { home: Home }) {
           </Muted>
         </Card>
       )}
-      <Button
-        label="Sign out"
-        variant="ghost"
-        className="mt-4"
-        onPress={signOut}
-      />
     </ScrollView>
   );
 }
 
 // ------------------------------------------------------------------ Shell
+
+const COURIER_TABS = [
+  ["deliveries", "Deliveries"],
+  ["earnings", "Earnings"],
+] as const;
 
 export function CourierApp({ name }: { name: string }) {
   const [tab, setTab] = useState<"deliveries" | "earnings">("deliveries");
@@ -416,18 +402,18 @@ export function CourierApp({ name }: { name: string }) {
 
   return (
     <Screen>
-      <View style={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 16 }}>
-        <Muted>{home.data?.coopName ?? " "}</Muted>
-        <Title>
-          {job
+      <Header
+        eyebrow={home.data?.coopName ?? " "}
+        title={
+          job
             ? job.status === "claimed"
               ? "Head to the restaurant"
               : "Deliver the order"
             : tab === "earnings"
               ? "Earnings"
-              : `Hi, ${name.split(" ")[0] ?? "there"}`}
-        </Title>
-      </View>
+              : `Hi, ${name.split(" ")[0] ?? "there"}`
+        }
+      />
 
       {!home.data ? (
         <View className="flex-1 items-center justify-center gap-3 px-6">
@@ -453,35 +439,7 @@ export function CourierApp({ name }: { name: string }) {
               <Earnings home={home.data} />
             )}
           </View>
-          <View
-            accessibilityRole="tablist"
-            className="border-border flex-row border-t px-5 pt-2"
-          >
-            {(
-              [
-                ["deliveries", "Deliveries"],
-                ["earnings", "Earnings"],
-              ] as const
-            ).map(([key, label]) => (
-              <Pressable
-                key={key}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: tab === key }}
-                onPress={() => setTab(key)}
-                className="h-12 flex-1 items-center justify-center"
-              >
-                <Text
-                  className={
-                    tab === key
-                      ? "text-primary text-base font-bold"
-                      : "text-muted-foreground text-base font-medium"
-                  }
-                >
-                  {label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
+          <Tabs tabs={COURIER_TABS} value={tab} onChange={setTab} />
         </>
       )}
     </Screen>

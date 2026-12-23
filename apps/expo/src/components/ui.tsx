@@ -1,5 +1,5 @@
 import type { PressableProps, TextProps, ViewProps } from "react-native";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Modal, Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 function cx(...parts: (string | false | null | undefined)[]) {
@@ -16,21 +16,89 @@ export const colors = {
 };
 
 /** A full screen that keeps its content clear of the notch and home bar. */
-export function Screen({
-  className,
-  style,
-  ...props
-}: ViewProps & { className?: string }) {
+export function Screen({ style, ...props }: ViewProps) {
   const insets = useSafeAreaInsets();
   return (
     <View
       {...props}
-      className={cx("bg-background", className)}
       style={[
-        { flex: 1, paddingTop: insets.top, paddingBottom: insets.bottom },
+        {
+          flex: 1,
+          backgroundColor: "#FFFFFF",
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
         style,
       ]}
     />
+  );
+}
+
+/** A round badge of a fixed size, such as an avatar or a step marker. */
+export function Dot({
+  side,
+  tone,
+  children,
+}: {
+  side: number;
+  tone: "solid" | "tint" | "outline";
+  children?: React.ReactNode;
+}) {
+  return (
+    <View
+      style={{
+        width: side,
+        height: side,
+        borderRadius: side / 2,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor:
+          tone === "solid"
+            ? colors.green
+            : tone === "tint"
+              ? colors.tint
+              : "transparent",
+        borderWidth: tone === "outline" ? 1.5 : 0,
+        borderColor: colors.line,
+      }}
+    >
+      {children}
+    </View>
+  );
+}
+
+/**
+ * A panel that slides up from the bottom over a dimmed screen. Colors are
+ * set directly because theme classes don't reach inside a native modal.
+ */
+export function Sheet({
+  onClose,
+  children,
+}: {
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const insets = useSafeAreaInsets();
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <Pressable
+        accessibilityLabel="Close"
+        style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.4)" }}
+        onPress={onClose}
+      />
+      <View
+        style={{
+          maxHeight: "80%",
+          backgroundColor: "#FFFFFF",
+          borderTopLeftRadius: 24,
+          borderTopRightRadius: 24,
+          marginTop: -24,
+          paddingBottom: insets.bottom + 16,
+        }}
+      >
+        {children}
+      </View>
+    </Modal>
   );
 }
 

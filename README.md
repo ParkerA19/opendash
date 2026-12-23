@@ -56,7 +56,17 @@ so in development the code is printed in the website's server log, and
 
 Any other email address signs in as a new customer.
 
-### The courier phone app
+### The phone app
+
+One app serves customers, couriers and restaurants. When you sign in you choose
+what you are signing in as (order food, deliver, or run a restaurant) and that
+account only ever shows that experience. You can add more accounts, with the
+same email or different ones, and switch between them from the round button at
+the top right. Delivering and running a restaurant need an email the co-op has
+invited; anyone can order.
+
+The website asks the same question at sign-in. Delivering is app-only, and
+co-op admin is website-only.
 
 The app in `apps/expo` talks to the website's server, so start the website
 first.

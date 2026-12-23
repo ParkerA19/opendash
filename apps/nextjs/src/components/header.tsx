@@ -8,11 +8,12 @@ import { cn } from "@opendash/ui";
 
 import { authClient } from "~/auth/client";
 import { useTRPC } from "~/trpc/react";
+import { EXPERIENCES, setExperience, useExperience } from "./experience";
 import { buttonClass } from "./ui";
 
-export function Logo() {
+export function Logo({ href = "/" }: { href?: string }) {
   return (
-    <Link href="/" className="font-display text-xl font-bold tracking-tight">
+    <Link href={href} className="font-display text-xl font-bold tracking-tight">
       Open<span className="text-primary">Dash</span>
     </Link>
   );
@@ -20,13 +21,16 @@ export function Logo() {
 
 function NavLink({
   href,
+  exact,
   children,
 }: {
   href: string;
+  exact?: boolean;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
+  const active =
+    href === "/" || exact ? pathname === href : pathname.startsWith(href);
   return (
     <Link
       href={href}
@@ -48,32 +52,54 @@ export function Header() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const me = useQuery(trpc.me.get.queryOptions());
-  const roles = me.data?.roles;
+  // Signed out, the site is the customer experience: anyone can browse.
+  const stored = useExperience();
+  const experience = me.data ? stored : "customer";
+  const restaurant = me.data?.roles.restaurants[0];
 
   return (
     <header className="bg-background sticky top-0 z-40 border-b">
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:gap-4 sm:px-6">
-        <Logo />
+        <Logo href={EXPERIENCES[experience].home} />
         <nav className="flex flex-1 items-center gap-1 overflow-x-auto">
-          <NavLink href="/">Restaurants</NavLink>
-          {me.data ? <NavLink href="/orders">Your orders</NavLink> : null}
-          {roles && roles.restaurants.length > 0 ? (
-            <NavLink href="/kitchen">Kitchen</NavLink>
-          ) : null}
-          {roles && roles.adminOf.length > 0 ? (
+          {experience === "customer" ? (
+            <>
+              <NavLink href="/">Restaurants</NavLink>
+              {me.data ? <NavLink href="/orders">Your orders</NavLink> : null}
+            </>
+          ) : experience === "restaurant" ? (
+            <>
+              <NavLink href="/kitchen" exact>
+                Orders
+              </NavLink>
+              <NavLink href="/kitchen/menu">Menu</NavLink>
+            </>
+          ) : (
             <NavLink href="/admin">Co-op</NavLink>
-          ) : null}
+          )}
         </nav>
         {me.isLoading ? null : me.data ? (
           <div className="flex items-center gap-3">
-            <span className="text-muted-foreground hidden text-sm md:inline">
-              {me.data.email}
+            <span className="text-muted-foreground hidden text-right text-xs leading-tight md:block">
+              <span className="text-foreground block text-sm font-medium">
+                {experience === "restaurant" && restaurant
+                  ? restaurant.name
+                  : me.data.name || me.data.email}
+              </span>
+              {EXPERIENCES[experience].label}
             </span>
+            <Link
+              href="/sign-in?switch=1"
+              className={buttonClass("ghost", "sm")}
+            >
+              Switch
+            </Link>
             <button
               type="button"
               className={buttonClass("ghost", "sm")}
               onClick={() => {
                 void authClient.signOut().then(async () => {
+                  setExperience(null);
                   await queryClient.invalidateQueries();
                   router.push("/");
                 });

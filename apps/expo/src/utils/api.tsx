@@ -10,6 +10,7 @@ import superjson from "superjson";
 
 import type { AppRouter } from "@opendash/api";
 
+import { accounts } from "./accounts";
 import { authClient } from "./auth";
 import { getBaseUrl } from "./base-url";
 
@@ -70,17 +71,29 @@ export const trpc = createTRPCOptionsProxy<AppRouter>({
   queryClient,
 });
 
+/**
+ * Signs the active account out and takes it off this phone. The app then
+ * shows the next account, or the welcome screen when none is left.
+ */
 let signingOut = false;
 export function signOut() {
-  if (signingOut) return;
+  const account = accounts.active;
+  if (signingOut || !account) return;
   signingOut = true;
   void authClient
     .signOut()
     .catch(() => undefined)
     .then(() => {
+      accounts.remove(account.slot);
       queryClient.clear();
       signingOut = false;
     });
+}
+
+/** Swaps the whole app over to another account already on this phone. */
+export function switchAccount(slot: string) {
+  accounts.switchTo(slot);
+  queryClient.clear();
 }
 
 export type { RouterInputs, RouterOutputs } from "@opendash/api";

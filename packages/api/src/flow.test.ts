@@ -57,7 +57,10 @@ async function placeOrder() {
       {
         menuItemId: plate.id,
         quantity: 1,
-        optionIds: [pick("First taco", "Mushroom"), pick("Second taco", "Fish")],
+        optionIds: [
+          pick("First taco", "Mushroom"),
+          pick("Second taco", "Fish"),
+        ],
       },
     ],
     dropoff,
@@ -68,7 +71,7 @@ async function placeOrder() {
   return { placed, menu, taco, plate };
 }
 
-test("an order goes from checkout to delivered and the money adds up", async () => {
+void test("an order goes from checkout to delivered and the money adds up", async () => {
   await sam.courier.setOnline({ online: true });
   await alex.courier.setOnline({ online: true });
 
@@ -97,17 +100,23 @@ test("an order goes from checkout to delivered and the money adds up", async () 
 
   // No delivery exists until the restaurant accepts.
   assert.equal((await sam.courier.home()).open.length, 0);
-  await assert.rejects(sam.kitchen.accept({ orderId: placed.id, readyInMinutes: 20 }));
+  await assert.rejects(
+    sam.kitchen.accept({ orderId: placed.id, readyInMinutes: 20 }),
+  );
   await staff.kitchen.accept({ orderId: placed.id, readyInMinutes: 20 });
   const board = await staff.kitchen.board({ restaurantId: o.restaurant.id });
-  assert.ok(board.orders.some((b) => b.id === placed.id && b.status === "accepted"));
+  assert.ok(
+    board.orders.some((b) => b.id === placed.id && b.status === "accepted"),
+  );
 
   // Both couriers see it; only the first claim wins.
   const open = (await sam.courier.home()).open;
   assert.equal(open.length, 1);
   assert.equal(open[0]?.payCents, 700);
-  assert.equal(open[0]?.dropoffStreet, "Alder St");
-  const deliveryId = open[0].id;
+  const first = open[0];
+  assert.ok(first);
+  assert.equal(first.dropoffStreet, "Alder St");
+  const deliveryId = first.id;
   await sam.courier.claim({ deliveryId });
   await assert.rejects(alex.courier.claim({ deliveryId }), /already claimed/);
 
@@ -115,8 +124,11 @@ test("an order goes from checkout to delivered and the money adds up", async () 
   await sam.courier.release({ deliveryId });
   await alex.courier.claim({ deliveryId });
   await assert.rejects(sam.courier.markPickedUp({ deliveryId }));
-  await admin.admin.assignCourier({ deliveryId, courierUserId: "seed-courier" });
-  assert.equal((await alex.courier.active()), null);
+  await admin.admin.assignCourier({
+    deliveryId,
+    courierUserId: "seed-courier",
+  });
+  assert.equal(await alex.courier.active(), null);
 
   await staff.kitchen.markReady({ orderId: placed.id });
   await assert.rejects(sam.courier.markDelivered({ deliveryId }));
@@ -133,12 +145,17 @@ test("an order goes from checkout to delivered and the money adds up", async () 
   assert.equal(home.state, "available");
   assert.ok(home.today.earnedCents >= 700);
   // A finished order cannot be changed.
-  await assert.rejects(admin.admin.cancelOrder({ orderId: placed.id, reason: "test" }));
+  await assert.rejects(
+    admin.admin.cancelOrder({ orderId: placed.id, reason: "test" }),
+  );
 });
 
-test("a rejected order is refunded and leaves nothing in the ledger", async () => {
+void test("a rejected order is refunded and leaves nothing in the ledger", async () => {
   const { placed } = await placeOrder();
-  await staff.kitchen.reject({ orderId: placed.id, reason: "Out of tortillas" });
+  await staff.kitchen.reject({
+    orderId: placed.id,
+    reason: "Out of tortillas",
+  });
   const o = await customer.order.byId({ id: placed.id });
   assert.equal(o.status, "rejected");
   assert.equal(o.refunded, true);
@@ -146,7 +163,7 @@ test("a rejected order is refunded and leaves nothing in the ledger", async () =
   assert.ok(o.events.some((e) => e.note === "Out of tortillas"));
 });
 
-test("the server refuses bad carts and closed restaurants", async () => {
+void test("the server refuses bad carts and closed restaurants", async () => {
   const { menu, plate } = await placeOrder();
   // A plate without its required choices.
   await assert.rejects(
@@ -160,7 +177,9 @@ test("the server refuses bad carts and closed restaurants", async () => {
     }),
     /Choose 1/,
   );
-  const sold = menu.categories.flatMap((c) => c.items).find((i) => !i.isAvailable);
+  const sold = menu.categories
+    .flatMap((c) => c.items)
+    .find((i) => !i.isAvailable);
   assert.ok(sold);
   await assert.rejects(
     customer.order.place({
@@ -193,7 +212,7 @@ test("the server refuses bad carts and closed restaurants", async () => {
   await assert.rejects(customer.courier.home());
 });
 
-test("an invited courier gets access the first time they sign in", async () => {
+void test("an invited courier gets access the first time they sign in", async () => {
   const email = `new-${Date.now()}@opendash.test`;
   await admin.admin.inviteCourier({ email, vehicle: "scooter" });
   const id = `test-${Date.now()}`;

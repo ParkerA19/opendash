@@ -69,11 +69,17 @@ export const orderRouter = {
           });
         }
         const chosen = new Set(line.optionIds);
-        const options: { groupName: string; name: string; extraCents: number }[] =
-          [];
+        const options: {
+          groupName: string;
+          name: string;
+          extraCents: number;
+        }[] = [];
         for (const group of item.optionGroups) {
           const picks = group.options.filter((o) => chosen.has(o.id));
-          if (picks.length < group.minChoices || picks.length > group.maxChoices) {
+          if (
+            picks.length < group.minChoices ||
+            picks.length > group.maxChoices
+          ) {
             throw new TRPCError({
               code: "BAD_REQUEST",
               message: `Choose ${group.minChoices === group.maxChoices ? group.minChoices : `${group.minChoices} to ${group.maxChoices}`} for "${group.name}" on ${item.name}.`,
@@ -267,7 +273,9 @@ export const orderRouter = {
 
       const me = ctx.session.user.id;
       const isCustomer = o.customerId === me;
-      const isStaff = ctx.roles.restaurants.some((r) => r.id === o.restaurantId);
+      const isStaff = ctx.roles.restaurants.some(
+        (r) => r.id === o.restaurantId,
+      );
       const isCourier = o.delivery?.courierId === me;
       const isAdmin = ctx.roles.adminOf.some((a) => a.coopId === o.coopId);
       if (!isCustomer && !isStaff && !isCourier && !isAdmin) {
@@ -294,7 +302,8 @@ export const orderRouter = {
         estimatedReadyAt: o.estimatedReadyAt,
         note: o.note,
         customerName: o.customerName,
-        customerPhone: isCustomer || isAdmin || isCourier ? o.customerPhone : null,
+        customerPhone:
+          isCustomer || isAdmin || isCourier ? o.customerPhone : null,
         dropoff: {
           line1: o.dropoffLine1,
           line2: o.dropoffLine2,

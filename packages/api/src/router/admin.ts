@@ -290,7 +290,10 @@ export const adminRouter = {
 
   cancelOrder: roleProcedure
     .input(
-      z.object({ orderId: z.uuid(), reason: z.string().trim().min(2).max(200) }),
+      z.object({
+        orderId: z.uuid(),
+        reason: z.string().trim().min(2).max(200),
+      }),
     )
     .mutation(async ({ ctx, input }) => {
       const coopId = requireAdminCoop(ctx.roles);

@@ -34,10 +34,7 @@ export const kitchenRouter = {
           eq(order.restaurantId, input.restaurantId),
           or(
             inArray(order.status, ["placed", "accepted", "ready"]),
-            and(
-              eq(order.status, "picked_up"),
-              gte(order.placedAt, anHourAgo),
-            ),
+            and(eq(order.status, "picked_up"), gte(order.placedAt, anHourAgo)),
           ),
         ),
         orderBy: asc(order.placedAt),
@@ -138,7 +135,10 @@ export const kitchenRouter = {
 
   reject: roleProcedure
     .input(
-      z.object({ orderId: z.uuid(), reason: z.string().trim().min(2).max(200) }),
+      z.object({
+        orderId: z.uuid(),
+        reason: z.string().trim().min(2).max(200),
+      }),
     )
     .mutation(async ({ ctx, input }) => {
       const o = await ctx.db.query.order.findFirst({
@@ -242,46 +242,48 @@ export const kitchenRouter = {
       return { id: created?.id };
     }),
 
-  saveItem: roleProcedure.input(MenuItemInput).mutation(async ({ ctx, input }) => {
-    requireStaff(ctx.roles, input.restaurantId);
-    const category = await ctx.db.query.menuCategory.findFirst({
-      where: and(
-        eq(menuCategory.id, input.categoryId),
-        eq(menuCategory.restaurantId, input.restaurantId),
-      ),
-      with: { items: true },
-    });
-    if (!category) throw new TRPCError({ code: "BAD_REQUEST" });
+  saveItem: roleProcedure
+    .input(MenuItemInput)
+    .mutation(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      const category = await ctx.db.query.menuCategory.findFirst({
+        where: and(
+          eq(menuCategory.id, input.categoryId),
+          eq(menuCategory.restaurantId, input.restaurantId),
+        ),
+        with: { items: true },
+      });
+      if (!category) throw new TRPCError({ code: "BAD_REQUEST" });
 
-    const values = {
-      categoryId: input.categoryId,
-      name: input.name,
-      description: input.description ?? null,
-      priceCents: input.priceCents,
-      isAvailable: input.isAvailable,
-    };
-    if (input.id) {
-      await ctx.db
-        .update(menuItem)
-        .set(values)
-        .where(
-          and(
-            eq(menuItem.id, input.id),
-            eq(menuItem.restaurantId, input.restaurantId),
-          ),
-        );
-      return { id: input.id };
-    }
-    const [created] = await ctx.db
-      .insert(menuItem)
-      .values({
-        ...values,
-        restaurantId: input.restaurantId,
-        position: category.items.length,
-      })
-      .returning();
-    return { id: created?.id };
-  }),
+      const values = {
+        categoryId: input.categoryId,
+        name: input.name,
+        description: input.description ?? null,
+        priceCents: input.priceCents,
+        isAvailable: input.isAvailable,
+      };
+      if (input.id) {
+        await ctx.db
+          .update(menuItem)
+          .set(values)
+          .where(
+            and(
+              eq(menuItem.id, input.id),
+              eq(menuItem.restaurantId, input.restaurantId),
+            ),
+          );
+        return { id: input.id };
+      }
+      const [created] = await ctx.db
+        .insert(menuItem)
+        .values({
+          ...values,
+          restaurantId: input.restaurantId,
+          position: category.items.length,
+        })
+        .returning();
+      return { id: created?.id };
+    }),
 
   setItemAvailable: roleProcedure
     .input(

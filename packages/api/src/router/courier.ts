@@ -246,7 +246,7 @@ export const courierRouter = {
           where: eq(delivery.id, input.deliveryId),
           with: { order: true },
         });
-        if (current?.order && current.order.status === "placed") {
+        if (current?.order?.status === "placed") {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
             message: "The restaurant has not accepted this order yet.",
@@ -318,4 +318,3 @@ export const courierRouter = {
     }));
   }),
 } satisfies TRPCRouterRecord;
-

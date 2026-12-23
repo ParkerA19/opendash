@@ -8,7 +8,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   version: "0.1.0",
   orientation: "portrait",
   icon: "./assets/icon-light.png",
-  userInterfaceStyle: "automatic",
+  userInterfaceStyle: "light",
   updates: {
     fallbackToCacheTimeout: 0,
   },

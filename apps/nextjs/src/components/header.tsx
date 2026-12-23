@@ -1,0 +1,163 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { cn } from "@opendash/ui";
+
+import { authClient } from "~/auth/client";
+import { useTRPC } from "~/trpc/react";
+import { buttonClass } from "./ui";
+
+export function Logo() {
+  return (
+    <Link href="/" className="font-display text-xl font-bold tracking-tight">
+      Open<span className="text-primary">Dash</span>
+    </Link>
+  );
+}
+
+function NavLink({
+  href,
+  children,
+}: {
+  href: string;
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
+  return (
+    <Link
+      href={href}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "rounded-lg px-3 py-1.5 text-sm font-medium",
+        active
+          ? "bg-accent text-accent-foreground"
+          : "text-muted-foreground hover:text-foreground",
+      )}
+    >
+      {children}
+    </Link>
+  );
+}
+
+export function Header() {
+  const trpc = useTRPC();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const me = useQuery(trpc.me.get.queryOptions());
+  const roles = me.data?.roles;
+
+  return (
+    <header className="bg-background sticky top-0 z-40 border-b">
+      <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:gap-4 sm:px-6">
+        <Logo />
+        <nav className="flex flex-1 items-center gap-1 overflow-x-auto">
+          <NavLink href="/">Restaurants</NavLink>
+          {me.data ? <NavLink href="/orders">Your orders</NavLink> : null}
+          {roles && roles.restaurants.length > 0 ? (
+            <NavLink href="/kitchen">Kitchen</NavLink>
+          ) : null}
+          {roles && roles.adminOf.length > 0 ? (
+            <NavLink href="/admin">Co-op</NavLink>
+          ) : null}
+        </nav>
+        {me.isLoading ? null : me.data ? (
+          <div className="flex items-center gap-3">
+            <span className="text-muted-foreground hidden text-sm md:inline">
+              {me.data.email}
+            </span>
+            <button
+              type="button"
+              className={buttonClass("ghost", "sm")}
+              onClick={() => {
+                void authClient.signOut().then(async () => {
+                  await queryClient.invalidateQueries();
+                  router.push("/");
+                });
+              }}
+            >
+              Sign out
+            </button>
+          </div>
+        ) : (
+          <Link href="/sign-in" className={buttonClass("primary", "sm")}>
+            Sign in
+          </Link>
+        )}
+      </div>
+    </header>
+  );
+}
+
+export function Page({
+  children,
+  className,
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <>
+      <Header />
+      <main className={cn("mx-auto max-w-6xl px-4 py-8 sm:px-6", className)}>
+        {children}
+      </main>
+    </>
+  );
+}
+
+/** Shown in place of a page that needs a sign-in or a role the person lacks. */
+export function Gate({
+  need,
+  children,
+}: {
+  need: "signed-in" | "staff" | "admin";
+  children: React.ReactNode;
+}) {
+  const trpc = useTRPC();
+  const pathname = usePathname();
+  const me = useQuery(trpc.me.get.queryOptions());
+  if (me.isLoading) {
+    return <p className="text-muted-foreground text-sm">Loading…</p>;
+  }
+  if (!me.data) {
+    return (
+      <div className="mx-auto max-w-md py-12 text-center">
+        <h1 className="text-2xl font-bold">Sign in to continue</h1>
+        <p className="text-muted-foreground mt-2 text-sm">
+          We email you a one-time code. There is no password.
+        </p>
+        <Link
+          href={`/sign-in?next=${encodeURIComponent(pathname)}`}
+          className={buttonClass("primary", "lg", "mt-6")}
+        >
+          Sign in
+        </Link>
+      </div>
+    );
+  }
+  const ok =
+    need === "signed-in" ||
+    (need === "staff" && me.data.roles.restaurants.length > 0) ||
+    (need === "admin" && me.data.roles.adminOf.length > 0);
+  if (!ok) {
+    return (
+      <div className="mx-auto max-w-md py-12 text-center">
+        <h1 className="text-2xl font-bold">This page isn’t for your account</h1>
+        <p className="text-muted-foreground mt-2 text-sm">
+          {need === "staff"
+            ? "Restaurant screens open once a co-op admin invites your email address to a restaurant."
+            : "Only co-op admins can open this page."}{" "}
+          You are signed in as {me.data.email}.
+        </p>
+        <Link href="/" className={buttonClass("ghost", "md", "mt-6")}>
+          Back to restaurants
+        </Link>
+      </div>
+    );
+  }
+  return <>{children}</>;
+}

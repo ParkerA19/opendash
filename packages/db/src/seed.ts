@@ -9,14 +9,26 @@ import { sql } from "drizzle-orm";
 import { db } from "./client";
 import * as s from "./schema";
 
+/* eslint-disable turbo/no-undeclared-env-vars */
 const url = process.env.POSTGRES_URL ?? "";
-if (!/@(localhost|127\.0\.0\.1)[:/]/.test(url) && !process.env.SEED_ALLOW_REMOTE) {
+if (
+  !/@(localhost|127\.0\.0\.1)[:/]/.test(url) &&
+  !process.env.SEED_ALLOW_REMOTE
+) {
   throw new Error("Refusing to seed a database that is not on localhost.");
 }
 
 const now = new Date();
 function person(id: string, name: string, email: string, phone: string) {
-  return { id, name, email, phone, emailVerified: true, createdAt: now, updatedAt: now };
+  return {
+    id,
+    name,
+    email,
+    phone,
+    emailVerified: true,
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 async function main() {
@@ -28,13 +40,15 @@ async function main() {
       session, account, verification, "user"
     restart identity cascade`);
 
-  await db.insert(s.user).values([
-    person("seed-admin", "Ada Admin", "admin@opendash.test", "555-0100"),
-    person("seed-courier", "Sam Okafor", "sam@opendash.test", "555-0101"),
-    person("seed-courier-2", "Alex Tran", "alex@opendash.test", "555-0102"),
-    person("seed-staff", "Luna Reyes", "luna@opendash.test", "555-0103"),
-    person("seed-customer", "Dana Rivera", "dana@opendash.test", "555-0104"),
-  ]);
+  await db
+    .insert(s.user)
+    .values([
+      person("seed-admin", "Ada Admin", "admin@opendash.test", "555-0100"),
+      person("seed-courier", "Sam Okafor", "sam@opendash.test", "555-0101"),
+      person("seed-courier-2", "Alex Tran", "alex@opendash.test", "555-0102"),
+      person("seed-staff", "Luna Reyes", "luna@opendash.test", "555-0103"),
+      person("seed-customer", "Dana Rivera", "dana@opendash.test", "555-0104"),
+    ]);
 
   const [coop] = await db
     .insert(s.coop)
@@ -45,15 +59,16 @@ async function main() {
     })
     .returning();
   if (!coop) throw new Error("coop not created");
+  const coopId = coop.id;
 
   await db.insert(s.coopMember).values([
-    { userId: "seed-admin", coopId: coop.id, role: "admin" },
-    { userId: "seed-courier", coopId: coop.id, role: "courier" },
-    { userId: "seed-courier-2", coopId: coop.id, role: "courier" },
+    { userId: "seed-admin", coopId, role: "admin" },
+    { userId: "seed-courier", coopId, role: "courier" },
+    { userId: "seed-courier-2", coopId, role: "courier" },
   ]);
   await db.insert(s.courierProfile).values([
-    { userId: "seed-courier", coopId: coop.id, vehicle: "bike" },
-    { userId: "seed-courier-2", coopId: coop.id, vehicle: "car" },
+    { userId: "seed-courier", coopId, vehicle: "bike" },
+    { userId: "seed-courier-2", coopId, vehicle: "car" },
   ]);
   await db.insert(s.address).values({
     userId: "seed-customer",
@@ -107,7 +122,7 @@ async function main() {
     const [r] = await db
       .insert(s.restaurant)
       .values({
-        coopId: coop!.id,
+        coopId,
         name: input.name,
         slug: input.slug,
         cuisine: input.cuisine,
@@ -176,9 +191,22 @@ async function main() {
       {
         category: "Tacos",
         items: [
-          { name: "Carnitas taco", description: "Slow-cooked pork, onion, cilantro", priceCents: 450 },
-          { name: "Mushroom taco", description: "Roasted mushrooms, salsa verde", priceCents: 425 },
-          { name: "Fish taco", description: "Beer-battered cod, cabbage, crema", priceCents: 500, isAvailable: false },
+          {
+            name: "Carnitas taco",
+            description: "Slow-cooked pork, onion, cilantro",
+            priceCents: 450,
+          },
+          {
+            name: "Mushroom taco",
+            description: "Roasted mushrooms, salsa verde",
+            priceCents: 425,
+          },
+          {
+            name: "Fish taco",
+            description: "Beer-battered cod, cabbage, crema",
+            priceCents: 500,
+            isAvailable: false,
+          },
         ],
       },
       {
@@ -189,9 +217,35 @@ async function main() {
             description: "Two tacos with rice and beans",
             priceCents: 1300,
             groups: [
-              { name: "First taco", min: 1, max: 1, options: [["Carnitas", 0], ["Mushroom", 0], ["Fish", 100]] },
-              { name: "Second taco", min: 1, max: 1, options: [["Carnitas", 0], ["Mushroom", 0], ["Fish", 100]] },
-              { name: "Extras", min: 0, max: 2, options: [["Guacamole", 200], ["Extra salsa", 50]] },
+              {
+                name: "First taco",
+                min: 1,
+                max: 1,
+                options: [
+                  ["Carnitas", 0],
+                  ["Mushroom", 0],
+                  ["Fish", 100],
+                ],
+              },
+              {
+                name: "Second taco",
+                min: 1,
+                max: 1,
+                options: [
+                  ["Carnitas", 0],
+                  ["Mushroom", 0],
+                  ["Fish", 100],
+                ],
+              },
+              {
+                name: "Extras",
+                min: 0,
+                max: 2,
+                options: [
+                  ["Guacamole", 200],
+                  ["Extra salsa", 50],
+                ],
+              },
             ],
           },
           {
@@ -199,7 +253,16 @@ async function main() {
             description: "Rice, beans, salsa, cheese",
             priceCents: 1100,
             groups: [
-              { name: "Filling", min: 1, max: 1, options: [["Carnitas", 0], ["Mushroom", 0], ["Beans only", -100]] },
+              {
+                name: "Filling",
+                min: 1,
+                max: 1,
+                options: [
+                  ["Carnitas", 0],
+                  ["Mushroom", 0],
+                  ["Beans only", -100],
+                ],
+              },
             ],
           },
         ],
@@ -207,7 +270,11 @@ async function main() {
       {
         category: "Sides",
         items: [
-          { name: "Chips and salsa", description: "House salsa roja", priceCents: 350 },
+          {
+            name: "Chips and salsa",
+            description: "House salsa roja",
+            priceCents: 350,
+          },
           { name: "Rice and beans", priceCents: 400 },
         ],
       },
@@ -215,7 +282,11 @@ async function main() {
         category: "Drinks",
         items: [
           { name: "Horchata", priceCents: 350 },
-          { name: "Agua fresca", description: "Ask for today's flavor", priceCents: 350 },
+          {
+            name: "Agua fresca",
+            description: "Ask for today's flavor",
+            priceCents: 350,
+          },
         ],
       },
     ],
@@ -236,8 +307,16 @@ async function main() {
       {
         category: "Bowls",
         items: [
-          { name: "Harvest bowl", description: "Farro, squash, kale, tahini", priceCents: 1250 },
-          { name: "Miso tofu bowl", description: "Brown rice, tofu, greens", priceCents: 1200 },
+          {
+            name: "Harvest bowl",
+            description: "Farro, squash, kale, tahini",
+            priceCents: 1250,
+          },
+          {
+            name: "Miso tofu bowl",
+            description: "Brown rice, tofu, greens",
+            priceCents: 1200,
+          },
         ],
       },
     ],
@@ -254,8 +333,16 @@ async function main() {
       {
         category: "Noodles",
         items: [
-          { name: "Dan dan noodles", description: "Sesame, chili oil, pork", priceCents: 1350 },
-          { name: "Pork dumplings", description: "Eight, steamed or fried", priceCents: 950 },
+          {
+            name: "Dan dan noodles",
+            description: "Sesame, chili oil, pork",
+            priceCents: 1350,
+          },
+          {
+            name: "Pork dumplings",
+            description: "Eight, steamed or fried",
+            priceCents: 950,
+          },
         ],
       },
     ],
@@ -271,7 +358,13 @@ async function main() {
     menu: [
       {
         category: "Pizza",
-        items: [{ name: "Margherita", description: "Tomato, mozzarella, basil", priceCents: 1600 }],
+        items: [
+          {
+            name: "Margherita",
+            description: "Tomato, mozzarella, basil",
+            priceCents: 1600,
+          },
+        ],
       },
     ],
   });

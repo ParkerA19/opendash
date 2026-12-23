@@ -47,4 +47,8 @@ export const trpc = createTRPCOptionsProxy<AppRouter>({
   queryClient,
 });
 
+export function signOut() {
+  void authClient.signOut().then(() => queryClient.clear());
+}
+
 export type { RouterInputs, RouterOutputs } from "@opendash/api";

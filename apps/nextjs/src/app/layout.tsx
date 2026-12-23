@@ -1,9 +1,7 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Inter, Space_Grotesk } from "next/font/google";
 
 import { cn } from "@opendash/ui";
-import { ThemeProvider, ThemeToggle } from "@opendash/ui/theme";
-import { Toaster } from "@opendash/ui/toast";
 
 import { env } from "~/env";
 import { TRPCReactProvider } from "~/trpc/react";
@@ -16,48 +14,34 @@ export const metadata: Metadata = {
       ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}`
       : "http://localhost:3000",
   ),
-  title: "OpenDash",
-  description: "Open source, worker-owned food delivery",
+  title: { default: "OpenDash", template: "%s · OpenDash" },
+  description: "Food delivery run by the couriers who deliver it.",
   openGraph: {
     title: "OpenDash",
-    description: "Open source, worker-owned food delivery",
+    description: "Food delivery run by the couriers who deliver it.",
     siteName: "OpenDash",
   },
 };
 
-export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "white" },
-    { media: "(prefers-color-scheme: dark)", color: "black" },
-  ],
-};
+export const viewport: Viewport = { themeColor: "#ffffff" };
 
-const geistSans = Geist({
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
+const display = Space_Grotesk({
   subsets: ["latin"],
-  variable: "--font-geist-sans",
-});
-const geistMono = Geist_Mono({
-  subsets: ["latin"],
-  variable: "--font-geist-mono",
+  variable: "--font-space-grotesk",
 });
 
 export default function RootLayout(props: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en">
       <body
         className={cn(
           "bg-background text-foreground min-h-screen font-sans antialiased",
-          geistSans.variable,
-          geistMono.variable,
+          inter.variable,
+          display.variable,
         )}
       >
-        <ThemeProvider>
-          <TRPCReactProvider>{props.children}</TRPCReactProvider>
-          <div className="absolute right-4 bottom-4">
-            <ThemeToggle />
-          </div>
-          <Toaster />
-        </ThemeProvider>
+        <TRPCReactProvider>{props.children}</TRPCReactProvider>
       </body>
     </html>
   );

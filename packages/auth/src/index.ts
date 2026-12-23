@@ -20,6 +20,7 @@ export function initAuth<
   sendOtp?: (input: { email: string; otp: string }) => Promise<void>;
   extraPlugins?: TExtraPlugins;
 }) {
+  // eslint-disable-next-line no-restricted-properties
   const isProduction = process.env.NODE_ENV === "production";
   const devOtp = isProduction ? undefined : options.devOtp;
 

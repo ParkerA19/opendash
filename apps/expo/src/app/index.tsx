@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { Redirect } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
@@ -14,7 +15,14 @@ export default function Index() {
     enabled: !!session.data,
   });
 
-  if (session.isPending || (session.data && me.isLoading)) {
+  // The server answered but doesn't know this session any more (expired or
+  // revoked): forget it so the app goes back to sign-in.
+  const staleSession = !!session.data && me.isSuccess && !me.data;
+  useEffect(() => {
+    if (staleSession) signOut();
+  }, [staleSession]);
+
+  if (session.isPending || (session.data && me.isLoading) || staleSession) {
     return (
       <View className="bg-background flex-1 items-center justify-center">
         <ActivityIndicator color={colors.green} />
@@ -25,7 +33,7 @@ export default function Index() {
 
   if (me.error || !me.data) {
     return (
-      <Screen className="justify-center gap-4 px-6">
+      <Screen style={{ justifyContent: "center", gap: 16, paddingHorizontal: 24 }}>
         <Title>We couldn’t reach the server</Title>
         <Muted className="text-base">
           Check your connection, then try again.
@@ -38,7 +46,7 @@ export default function Index() {
 
   if (!me.data.roles.courier) {
     return (
-      <Screen className="justify-center gap-4 px-6">
+      <Screen style={{ justifyContent: "center", gap: 16, paddingHorizontal: 24 }}>
         <Title>This app is for couriers</Title>
         <Body>
           You are signed in as {me.data.email}, which isn’t a courier account

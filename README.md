@@ -34,8 +34,19 @@ cp .env.example .env
 pnpm dev
 ```
 
-The database and auth steps need a Postgres database, which is not set up yet.
+The project needs a Postgres database. For local development:
+
+```bash
+createdb opendash_dev
+pnpm -F @opendash/db push
+```
+
+Set `POSTGRES_URL` in `.env` to point at it, as shown in `.env.example`.
 
 ## License
 
-MIT. See [LICENSE](./LICENSE).
+Copyright (C) 2026 OpenDash contributors.
+
+OpenDash is free software, licensed under the [GNU Affero General Public License v3.0](./LICENSE). You can use, change and share it. If you run a modified version as a service that other people use, you must make your modified source code available to them under the same license.
+
+OpenDash was started from the create-t3-turbo template, which is MIT licensed. See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).

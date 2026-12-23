@@ -1,6 +1,7 @@
 {
   "name": "opendash",
   "private": true,
+  "license": "AGPL-3.0-only",
   "engines": {
     "node": "^22.21.0",
     "pnpm": "^10.19.0"

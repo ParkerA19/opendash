@@ -30,6 +30,7 @@
     "seed": "pnpm with-env tsx src/seed.ts"
   },
   "dependencies": {
+    "@opendash/validators": "workspace:*",
     "drizzle-orm": "^0.44.7",
     "drizzle-zod": "^0.8.3",
     "postgres": "^4.3.0",

@@ -1,8 +1,20 @@
 import type { TRPCRouterRecord } from "@trpc/server";
+import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { desc, eq } from "@opendash/db";
-import { address, order, user } from "@opendash/db/schema";
+import { and, desc, eq, inArray } from "@opendash/db";
+import {
+  account,
+  address,
+  coopMember,
+  courierProfile,
+  delivery,
+  order,
+  restaurantStaff,
+  session,
+  user,
+} from "@opendash/db/schema";
+import { AddressInput } from "@opendash/validators";
 
 import { applyInvites, getRoles } from "../lib/access";
 import { publicProcedure, roleProcedure } from "../trpc";
@@ -69,4 +81,131 @@ export const meRouter = {
         .where(eq(user.id, ctx.session.user.id));
       return { ok: true };
     }),
+
+  /** The customer's saved delivery addresses, newest first. */
+  addresses: roleProcedure.query(async ({ ctx }) => {
+    const rows = await ctx.db.query.address.findMany({
+      where: eq(address.userId, ctx.session.user.id),
+      orderBy: desc(address.createdAt),
+    });
+    return rows.map((a) => ({
+      id: a.id,
+      label: a.label,
+      line1: a.line1,
+      line2: a.line2,
+      city: a.city,
+      state: a.state,
+      postalCode: a.postalCode,
+      notes: a.notes,
+    }));
+  }),
+
+  saveAddress: roleProcedure
+    .input(
+      AddressInput.extend({
+        id: z.uuid().optional(),
+        label: z.string().trim().max(30).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { id, ...values } = input;
+      if (id) {
+        const current = await ctx.db.query.address.findFirst({
+          where: and(
+            eq(address.id, id),
+            eq(address.userId, ctx.session.user.id),
+          ),
+        });
+        if (!current) throw new TRPCError({ code: "NOT_FOUND" });
+        const moved =
+          current.line1 !== values.line1 ||
+          current.postalCode !== values.postalCode;
+        await ctx.db
+          .update(address)
+          .set({
+            ...values,
+            line2: values.line2 ?? null,
+            notes: values.notes ?? null,
+            label: values.label ?? null,
+            ...(moved ? { lat: null, lng: null } : {}),
+          })
+          .where(eq(address.id, id));
+        return { id };
+      }
+      const [created] = await ctx.db
+        .insert(address)
+        .values({ ...values, userId: ctx.session.user.id })
+        .returning();
+      return { id: created?.id };
+    }),
+
+  deleteAddress: roleProcedure
+    .input(z.object({ id: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db
+        .delete(address)
+        .where(
+          and(
+            eq(address.id, input.id),
+            eq(address.userId, ctx.session.user.id),
+          ),
+        );
+      return { ok: true };
+    }),
+
+  /**
+   * Deletes the account. Past orders have to stay for the restaurant's and
+   * driver's records, so the person is removed from them: their name, email,
+   * phone, saved addresses, roles and sign-ins all go.
+   */
+  deleteAccount: roleProcedure.mutation(async ({ ctx }) => {
+    const me = ctx.session.user.id;
+    const [inProgress, onDelivery] = await Promise.all([
+      ctx.db.query.order.findFirst({
+        where: and(
+          eq(order.customerId, me),
+          inArray(order.status, ["placed", "accepted", "ready", "picked_up"]),
+        ),
+      }),
+      ctx.db.query.delivery.findFirst({
+        where: and(
+          eq(delivery.courierId, me),
+          inArray(delivery.status, ["claimed", "picked_up"]),
+        ),
+      }),
+    ]);
+    if (inProgress ?? onDelivery) {
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: "You have an order in progress. Try again once it is done.",
+      });
+    }
+    await ctx.db.transaction(async (tx) => {
+      await tx.delete(address).where(eq(address.userId, me));
+      await tx.delete(restaurantStaff).where(eq(restaurantStaff.userId, me));
+      await tx.delete(courierProfile).where(eq(courierProfile.userId, me));
+      await tx.delete(coopMember).where(eq(coopMember.userId, me));
+      await tx
+        .update(order)
+        .set({
+          customerName: "Deleted account",
+          customerPhone: null,
+          dropoffLine2: null,
+          dropoffNotes: null,
+        })
+        .where(eq(order.customerId, me));
+      await tx.delete(session).where(eq(session.userId, me));
+      await tx.delete(account).where(eq(account.userId, me));
+      await tx
+        .update(user)
+        .set({
+          name: "Deleted account",
+          email: `deleted-${crypto.randomUUID()}@deleted.invalid`,
+          phone: null,
+          image: null,
+        })
+        .where(eq(user.id, me));
+    });
+    return { ok: true };
+  }),
 } satisfies TRPCRouterRecord;

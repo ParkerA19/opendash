@@ -6,25 +6,27 @@ import { useRouter } from "next/navigation";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { cn } from "@opendash/ui";
-import { computeTotals, formatCents } from "@opendash/validators";
+import {
+  computeTotals,
+  formatCents,
+  TIP_PERCENTS,
+  tipForPercent,
+} from "@opendash/validators";
 
 import { useCart } from "~/components/cart";
 import { Gate, Page } from "~/components/header";
 import { Button, Card, Empty, Field, Input, Notice } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
-const TIPS = [0, 200, 300, 500];
+type Tip = (typeof TIP_PERCENTS)[number] | "other";
 
 function Checkout() {
   const trpc = useTRPC();
   const router = useRouter();
   const { cart, subtotalCents, clear } = useCart();
   const me = useQuery(trpc.me.get.queryOptions());
-  const restaurant = useQuery(
-    trpc.restaurant.bySlug.queryOptions(
-      { slug: cart?.restaurantSlug ?? "" },
-      { enabled: !!cart },
-    ),
+  const saved = useQuery(
+    trpc.me.addresses.queryOptions(undefined, { enabled: !!me.data }),
   );
 
   const [form, setForm] = useState({
@@ -57,7 +59,25 @@ function Checkout() {
         : {}),
     }));
   }
-  const [tipCents, setTipCents] = useState(300);
+  const [tip, setTip] = useState<Tip>(15);
+  const [otherTip, setOtherTip] = useState("");
+  const tipCents =
+    tip === "other"
+      ? Math.max(0, Math.round(Number(otherTip) * 100) || 0)
+      : tipForPercent(subtotalCents, tip);
+  const addressReady =
+    form.line1.trim().length >= 3 && form.postalCode.trim().length >= 3;
+  const quote = useQuery(
+    trpc.order.quote.queryOptions(
+      {
+        restaurantId: cart?.restaurantId ?? "",
+        dropoff: addressReady
+          ? { line1: form.line1.trim(), postalCode: form.postalCode.trim() }
+          : undefined,
+      },
+      { enabled: !!cart, placeholderData: (prev) => prev },
+    ),
+  );
   const set =
     (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
       setForm((f) => ({ ...f, [key]: e.target.value }));
@@ -81,8 +101,16 @@ function Checkout() {
     );
   }
 
-  const fees = restaurant.data?.fees;
-  const totals = fees ? computeTotals({ subtotalCents, tipCents, fees }) : null;
+  const q = quote.data;
+  const totals = q
+    ? computeTotals({
+        subtotalCents,
+        deliveryFeeCents: q.deliveryFeeCents,
+        tipCents,
+        fees: q.fees,
+      })
+    : null;
+  const backCents = q ? q.deliveryFeeCents - q.driverPayCents : 0;
 
   return (
     <form
@@ -105,6 +133,7 @@ function Checkout() {
             notes: form.notes || undefined,
           },
           tipCents,
+          note: cart.note?.trim() ? cart.note.trim() : undefined,
           name: form.name,
           phone: form.phone,
         });
@@ -123,6 +152,40 @@ function Checkout() {
 
         <Card>
           <h2 className="text-lg font-bold">Where should it go?</h2>
+          {saved.data && saved.data.length > 0 ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {saved.data.map((a) => {
+                const on =
+                  a.line1 === form.line1 && a.postalCode === form.postalCode;
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() =>
+                      setForm((f) => ({
+                        ...f,
+                        line1: a.line1,
+                        line2: a.line2 ?? "",
+                        city: a.city,
+                        state: a.state,
+                        postalCode: a.postalCode,
+                        notes: a.notes ?? "",
+                      }))
+                    }
+                    className={cn(
+                      "h-9 rounded-full border px-4 text-sm font-semibold",
+                      on
+                        ? "border-primary bg-accent text-accent-foreground"
+                        : "hover:bg-muted",
+                    )}
+                  >
+                    {a.label ?? a.line1}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
           <div className="mt-4 grid gap-4 sm:grid-cols-6">
             <Field label="Street address" className="sm:col-span-4">
               <Input
@@ -168,7 +231,7 @@ function Checkout() {
               />
             </Field>
             <Field
-              label="Note for the courier"
+              label="Note for the driver"
               hint="Gate codes, which door, where to leave it."
               className="sm:col-span-6"
             >
@@ -192,7 +255,7 @@ function Checkout() {
                 onChange={set("name")}
               />
             </Field>
-            <Field label="Phone" hint="Only your courier sees this.">
+            <Field label="Phone" hint="Only your driver sees this.">
               <Input
                 required
                 minLength={7}
@@ -206,28 +269,47 @@ function Checkout() {
         </Card>
 
         <Card>
-          <h2 className="text-lg font-bold">Tip your courier</h2>
+          <h2 className="text-lg font-bold">Tip your driver</h2>
           <p className="text-muted-foreground mt-1 text-sm">
-            The whole tip goes to the courier, along with the delivery fee.
+            The whole tip goes to your driver, who sees it before accepting.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
-            {TIPS.map((t) => (
+            {([...TIP_PERCENTS, "other"] as Tip[]).map((t) => (
               <button
                 key={t}
                 type="button"
-                aria-pressed={tipCents === t}
-                onClick={() => setTipCents(t)}
+                aria-pressed={tip === t}
+                onClick={() => setTip(t)}
                 className={cn(
-                  "h-10 rounded-lg border px-4 text-sm font-semibold",
-                  tipCents === t
+                  "h-12 min-w-20 rounded-lg border px-4 text-sm leading-tight font-semibold",
+                  tip === t
                     ? "border-primary bg-accent text-accent-foreground"
                     : "hover:bg-muted",
                 )}
               >
-                {t === 0 ? "No tip" : formatCents(t)}
+                {t === "other" ? (
+                  "Other"
+                ) : (
+                  <>
+                    {t}%
+                    <span className="text-muted-foreground block text-xs font-normal">
+                      {formatCents(tipForPercent(subtotalCents, t))}
+                    </span>
+                  </>
+                )}
               </button>
             ))}
           </div>
+          {tip === "other" ? (
+            <Field label="Tip in dollars" className="mt-4 max-w-40">
+              <Input
+                inputMode="decimal"
+                placeholder="0.00"
+                value={otherTip}
+                onChange={(e) => setOtherTip(e.target.value)}
+              />
+            </Field>
+          ) : null}
         </Card>
       </div>
 
@@ -251,28 +333,52 @@ function Checkout() {
               </li>
             ))}
           </ul>
-          {totals ? (
-            <dl className="mt-4 flex flex-col gap-1 border-t pt-3 text-sm">
-              {(
-                [
-                  ["Food", totals.subtotalCents],
-                  ["Delivery", totals.deliveryFeeCents],
-                  ["Service fee", totals.serviceFeeCents],
-                  ["Tip", totals.tipCents],
-                ] as const
-              ).map(([label, value]) => (
-                <div key={label} className="flex justify-between">
-                  <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="tabular-nums">{formatCents(value)}</dd>
+          {cart.note?.trim() ? (
+            <p className="text-muted-foreground mt-3 text-sm">
+              Note for the kitchen: {cart.note}
+            </p>
+          ) : null}
+          {totals && q ? (
+            <>
+              <dl className="mt-4 flex flex-col gap-1 border-t pt-3 text-sm">
+                {(
+                  [
+                    ["Food", totals.subtotalCents],
+                    [
+                      `Delivery, ${q.trip.assumed ? "about " : ""}${q.trip.miles} mi`,
+                      totals.deliveryFeeCents,
+                    ],
+                    ["Tip", totals.tipCents],
+                    ...(totals.serviceFeeCents > 0
+                      ? ([["OpenDash fee", totals.serviceFeeCents]] as const)
+                      : []),
+                    ...(totals.processingFeeCents > 0
+                      ? ([
+                          ["Card processing fee", totals.processingFeeCents],
+                        ] as const)
+                      : []),
+                  ] as const
+                ).map(([label, value]) => (
+                  <div key={label} className="flex justify-between">
+                    <dt className="text-muted-foreground">{label}</dt>
+                    <dd className="tabular-nums">{formatCents(value)}</dd>
+                  </div>
+                ))}
+                <div className="mt-1 flex justify-between border-t pt-2 text-base font-bold">
+                  <dt>Total, at most</dt>
+                  <dd className="tabular-nums">
+                    {formatCents(totals.totalCents)}
+                  </dd>
                 </div>
-              ))}
-              <div className="flex justify-between pt-1 text-base font-bold">
-                <dt>Total</dt>
-                <dd className="tabular-nums">
-                  {formatCents(totals.totalCents)}
-                </dd>
-              </div>
-            </dl>
+              </dl>
+              <p className="text-muted-foreground mt-2 text-xs">
+                This is the most you can pay, and it never goes up. Your card is
+                only charged when the food arrives. Delivery then costs exactly
+                what your driver earned, so about {formatCents(backCents)} of
+                the delivery price should come off. OpenDash keeps nothing: the
+                only fee is what the card company charges.
+              </p>
+            </>
           ) : null}
           <div className="mt-4 flex flex-col gap-3">
             <Notice tone="amber">

@@ -32,15 +32,15 @@ function NotInvited({ account, me }: { account: Account; me: Me }) {
         eyebrow={me.email}
         title={
           account.kind === "courier"
-            ? "You’re not a courier yet"
+            ? "You’re not a driver yet"
             : "No restaurant on this email yet"
         }
       />
       <View className="flex-1 gap-4 px-5">
         <Body>
           {account.kind === "courier"
-            ? "Couriers are members of a co-op. Ask a co-op admin to invite this email address, then check again."
-            : "Restaurants are added by a co-op. Ask your co-op’s admin to add this email address to your restaurant, then check again."}
+            ? "Drivers are invited by whoever runs OpenDash in your city. Ask them to invite this email address, then check again."
+            : "Restaurants are added by whoever runs OpenDash in your city. Ask them to add this email address to your restaurant, then check again."}
         </Body>
         <Muted className="text-base">
           Want to order food instead? Tap the circle at the top and add a
@@ -100,13 +100,13 @@ function Experience({ account }: { account: Account }) {
   }
   if (account.kind === "courier") {
     return data.roles.courier ? (
-      <CourierApp name={data.name} />
+      <CourierApp me={data} />
     ) : (
       <NotInvited account={account} me={data} />
     );
   }
   return restaurant ? (
-    <KitchenApp restaurantId={restaurant.id} />
+    <KitchenApp restaurantId={restaurant.id} me={data} />
   ) : (
     <NotInvited account={account} me={data} />
   );

@@ -11,6 +11,7 @@ export function AdminTabs() {
     <nav className="mb-6 flex gap-1 border-b">
       {[
         { href: "/admin", label: "Live orders" },
+        { href: "/admin/money", label: "Money" },
         { href: "/admin/setup", label: "Setup" },
       ].map((t) => (
         <Link

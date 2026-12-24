@@ -1,4 +1,5 @@
 import { adminRouter } from "./router/admin";
+import { chatRouter } from "./router/chat";
 import { courierRouter } from "./router/courier";
 import { kitchenRouter } from "./router/kitchen";
 import { meRouter } from "./router/me";
@@ -13,6 +14,7 @@ export const appRouter = createTRPCRouter({
   kitchen: kitchenRouter,
   courier: courierRouter,
   admin: adminRouter,
+  chat: chatRouter,
 });
 
 export const createCaller = createCallerFactory(appRouter);

@@ -2,7 +2,7 @@
 
 Open source food delivery software that the people doing the work can own. The goal is a delivery app a local worker co-op can run at cost, with no platform taking a cut off the top.
 
-This project is at the planning stage. The code here is the starter template with no delivery features yet.
+The first launch city is New York. The website and the phone app both cover the launch screens for customers, drivers, restaurants and the operator. Payments, maps, push notifications and emailed sign-in codes still run on local stand-ins.
 
 ## Stack
 
@@ -78,13 +78,45 @@ pnpm ios   # builds and opens the app in the iOS simulator
 
 ### What is where
 
-- Customers order on the website: `/`, `/r/[slug]`, `/checkout`, `/orders`.
-- Restaurant staff use `/kitchen` (orders) and `/kitchen/menu`.
-- Co-op admins use `/admin` (live orders) and `/admin/setup` (fees, restaurants, couriers).
-- Couriers use the phone app.
+One phone app and one website. You choose what you are signing in as, and that
+account only shows that experience.
+
+- Customers (website and app): restaurants with search and filters, menu, cart,
+  checkout, order tracking with chat, receipt, account and saved addresses.
+- Drivers (app): go online, delivery offers with pay and tip shown up front,
+  pickup and drop-off steps, chat, earnings and pay statements, driving
+  preferences.
+- Restaurants (website `/kitchen` and app): order board, menu and choices,
+  sales, restaurant page and hours, staff.
+- Operator (website `/admin`): live orders, money, and setup for pay rates,
+  fees, offer timings, restaurants and drivers.
+
+### How the money works
+
+- The customer is quoted a fixed delivery price at checkout. Their card is held
+  for that total and only charged when the food arrives.
+- Driver pay is `(handling minutes + trip minutes) x per-minute rate + miles x
+per-mile rate`, and never less than the hourly minimum for the time from
+  accepting to drop-off. The fixed price leaves room for that minimum.
+- The customer is charged what the driver actually earned, so the rest of the
+  delivery price is never charged. The driver keeps the whole tip.
+- The only fee is the card processing cost. Restaurants keep the full menu
+  price.
+- Orders are offered to one driver at a time, closest first, then opened to
+  every driver nearby. If nobody takes it, the customer can keep waiting or
+  cancel and pay nothing.
+
+Every rate and timing above is a setting on `/admin/setup`. The maths lives in
+`packages/validators/src/index.ts` and `packages/api/src/lib/`.
 
 Payments run through a test provider that approves every charge and moves no
 money. See `packages/api/src/lib/payments.ts`.
+
+### Not wired up yet
+
+These need outside accounts: real cards and payouts (Stripe), emailed sign-in
+codes, maps and address lookup (new addresses are assumed to be 1.5 miles
+away), driver location, and push notifications (Apple developer account).
 
 ### Checks
 

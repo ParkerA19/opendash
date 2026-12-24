@@ -2,18 +2,25 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { and, asc, eq, gte, inArray, or } from "@opendash/db";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, or } from "@opendash/db";
 import {
+  address,
+  coop,
   delivery,
+  invite,
   menuCategory,
   menuItem,
+  option,
+  optionGroup,
   order,
   restaurant,
+  restaurantStaff,
 } from "@opendash/db/schema";
-import { MenuItemInput } from "@opendash/validators";
+import { AddressInput, MenuItemInput } from "@opendash/validators";
 
 import { requireStaff } from "../lib/access";
 import { moveOrder, refundAndClose } from "../lib/flow";
+import { advanceMatching } from "../lib/matching";
 import { roleProcedure } from "../trpc";
 
 /** Everything restaurant staff do: the orders board and the menu editor. */
@@ -25,8 +32,10 @@ export const kitchenRouter = {
       requireStaff(ctx.roles, input.restaurantId);
       const r = await ctx.db.query.restaurant.findFirst({
         where: eq(restaurant.id, input.restaurantId),
+        with: { coop: true },
       });
       if (!r) throw new TRPCError({ code: "NOT_FOUND" });
+      await advanceMatching(ctx.db, r.coopId);
 
       const anHourAgo = new Date(Date.now() - 60 * 60 * 1000);
       const rows = await ctx.db.query.order.findMany({
@@ -50,6 +59,8 @@ export const kitchenRouter = {
           name: r.name,
           isOpen: r.isOpen,
           prepMinutes: r.prepMinutes,
+          /** True when cooking should wait until a driver has accepted. */
+          cookAfterMatch: r.coop.cookAfterMatch,
         },
         orders: rows.map((o) => ({
           id: o.id,
@@ -72,6 +83,7 @@ export const kitchenRouter = {
                 status: o.delivery.status,
                 courierFirstName:
                   o.delivery.courier?.name.split(" ")[0] ?? null,
+                arrivedAt: o.delivery.arrivedAt,
               }
             : null,
         })),
@@ -89,10 +101,24 @@ export const kitchenRouter = {
     .mutation(async ({ ctx, input }) => {
       const o = await ctx.db.query.order.findFirst({
         where: eq(order.id, input.orderId),
-        with: { restaurant: { with: { address: true } } },
+        with: { restaurant: { with: { address: true } }, coop: true },
       });
       if (!o) throw new TRPCError({ code: "NOT_FOUND" });
       requireStaff(ctx.roles, o.restaurantId);
+
+      const now = Date.now();
+      const readyAt = new Date(now + input.readyInMinutes * 60 * 1000);
+      // Drivers are offered the order shortly before the food is ready, so
+      // nobody is paid to wait. If the kitchen waits for a driver instead,
+      // offers start at once.
+      const matchFrom = o.coop.cookAfterMatch
+        ? new Date(now)
+        : new Date(
+            Math.max(
+              now,
+              readyAt.getTime() - o.coop.dispatchLeadMinutes * 60 * 1000,
+            ),
+          );
 
       await ctx.db.transaction(async (tx) => {
         await moveOrder(tx, {
@@ -100,9 +126,8 @@ export const kitchenRouter = {
           to: "accepted",
           actorId: ctx.session.user.id,
           set: {
-            estimatedReadyAt: new Date(
-              Date.now() + input.readyInMinutes * 60 * 1000,
-            ),
+            estimatedReadyAt: readyAt,
+            readyInMinutes: input.readyInMinutes,
           },
         });
         const [job] = await tx
@@ -125,11 +150,20 @@ export const kitchenRouter = {
             dropoffLat: o.dropoffLat,
             dropoffLng: o.dropoffLng,
             dropoffNotes: o.dropoffNotes,
-            courierPayCents: o.deliveryFeeCents + o.tipCents,
+            courierPayCents: o.deliveryPayCents + o.tipCents,
+            basePayCents: o.deliveryPayCents,
+            tipCents: o.tipCents,
+            tripMiles: o.tripMiles,
+            tripMinutes: o.tripMinutes,
+            matchFrom,
+            openToAllAt: new Date(
+              matchFrom.getTime() + o.coop.openToAllSeconds * 1000,
+            ),
           })
           .returning();
         if (!job) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
       });
+      await advanceMatching(ctx.db, o.coopId);
       return { ok: true };
     }),
 
@@ -165,13 +199,35 @@ export const kitchenRouter = {
       });
       if (!o) throw new TRPCError({ code: "NOT_FOUND" });
       requireStaff(ctx.roles, o.restaurantId);
-      await ctx.db.transaction((tx) =>
-        moveOrder(tx, {
+      const settings = await ctx.db.query.coop.findFirst({
+        where: eq(coop.id, o.coopId),
+      });
+      await ctx.db.transaction(async (tx) => {
+        await moveOrder(tx, {
           orderId: o.id,
           to: "ready",
           actorId: ctx.session.user.id,
-        }),
-      );
+        });
+        // Food that is ready early should not wait for the planned time:
+        // start offering the delivery to drivers now.
+        const now = new Date();
+        await tx
+          .update(delivery)
+          .set({
+            matchFrom: now,
+            openToAllAt: new Date(
+              now.getTime() + (settings?.openToAllSeconds ?? 180) * 1000,
+            ),
+          })
+          .where(
+            and(
+              eq(delivery.orderId, o.id),
+              eq(delivery.status, "open"),
+              gt(delivery.matchFrom, now),
+            ),
+          );
+      });
+      await advanceMatching(ctx.db, o.coopId);
       return { ok: true };
     }),
 
@@ -215,6 +271,21 @@ export const kitchenRouter = {
           optionSummary: i.optionGroups
             .map((g) => `${g.name} (${g.options.length})`)
             .join(", "),
+          optionGroups: i.optionGroups
+            .sort((a, b) => a.position - b.position)
+            .map((g) => ({
+              id: g.id,
+              name: g.name,
+              minChoices: g.minChoices,
+              maxChoices: g.maxChoices,
+              options: g.options
+                .sort((a, b) => a.position - b.position)
+                .map((o) => ({
+                  id: o.id,
+                  name: o.name,
+                  extraCents: o.extraCents,
+                })),
+            })),
         })),
       }));
     }),
@@ -305,5 +376,278 @@ export const kitchenRouter = {
           ),
         );
       return { ok: true };
+    }),
+
+  /** Replaces the choices on one dish, such as "Filling: pick one". */
+  saveOptions: roleProcedure
+    .input(
+      z.object({
+        restaurantId: z.uuid(),
+        itemId: z.uuid(),
+        groups: z
+          .array(
+            z.object({
+              name: z.string().trim().min(1).max(40),
+              minChoices: z.number().int().min(0).max(10),
+              maxChoices: z.number().int().min(1).max(10),
+              options: z
+                .array(
+                  z.object({
+                    name: z.string().trim().min(1).max(40),
+                    extraCents: z.number().int().min(-10000).max(10000),
+                  }),
+                )
+                .min(1)
+                .max(20),
+            }),
+          )
+          .max(8),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      const item = await ctx.db.query.menuItem.findFirst({
+        where: and(
+          eq(menuItem.id, input.itemId),
+          eq(menuItem.restaurantId, input.restaurantId),
+        ),
+      });
+      if (!item) throw new TRPCError({ code: "NOT_FOUND" });
+      await ctx.db.transaction(async (tx) => {
+        await tx.delete(optionGroup).where(eq(optionGroup.menuItemId, item.id));
+        for (const [gi, g] of input.groups.entries()) {
+          const [group] = await tx
+            .insert(optionGroup)
+            .values({
+              menuItemId: item.id,
+              name: g.name,
+              minChoices: Math.min(g.minChoices, g.maxChoices),
+              maxChoices: g.maxChoices,
+              position: gi,
+            })
+            .returning();
+          if (!group) continue;
+          await tx.insert(option).values(
+            g.options.map((o, oi) => ({
+              optionGroupId: group.id,
+              name: o.name,
+              extraCents: o.extraCents,
+              position: oi,
+            })),
+          );
+        }
+      });
+      return { ok: true };
+    }),
+
+  // ---------------------------------------------- Restaurant page and account
+
+  /** What customers see about the restaurant, plus who can sign in for it. */
+  profile: roleProcedure
+    .input(z.object({ restaurantId: z.uuid() }))
+    .query(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      const r = await ctx.db.query.restaurant.findFirst({
+        where: eq(restaurant.id, input.restaurantId),
+        with: {
+          address: true,
+          coop: true,
+          staff: { with: { user: true } },
+          invites: { where: isNull(invite.acceptedAt) },
+        },
+      });
+      if (!r) throw new TRPCError({ code: "NOT_FOUND" });
+      return {
+        id: r.id,
+        name: r.name,
+        slug: r.slug,
+        cuisine: r.cuisine,
+        description: r.description,
+        phone: r.phone,
+        prepMinutes: r.prepMinutes,
+        hours: r.hours ?? null,
+        operatorName: r.coop.name,
+        address: {
+          line1: r.address.line1,
+          line2: r.address.line2,
+          city: r.address.city,
+          state: r.address.state,
+          postalCode: r.address.postalCode,
+        },
+        staff: r.staff.map((s) => ({
+          userId: s.userId,
+          name: s.user.name,
+          email: s.user.email,
+          role: s.role,
+          isMe: s.userId === ctx.session.user.id,
+        })),
+        pendingInvites: r.invites.map((i) => ({ id: i.id, email: i.email })),
+      };
+    }),
+
+  updateProfile: roleProcedure
+    .input(
+      z.object({
+        restaurantId: z.uuid(),
+        name: z.string().trim().min(2).max(80),
+        cuisine: z.string().trim().max(60).optional(),
+        description: z.string().trim().max(280).optional(),
+        phone: z.string().trim().max(20).optional(),
+        prepMinutes: z.number().int().min(5).max(120),
+        address: AddressInput,
+        hours: z
+          .array(z.tuple([z.string(), z.string()]).nullable())
+          .length(7)
+          .nullable(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      const r = await ctx.db.query.restaurant.findFirst({
+        where: eq(restaurant.id, input.restaurantId),
+        with: { address: true },
+      });
+      if (!r) throw new TRPCError({ code: "NOT_FOUND" });
+      const moved =
+        r.address.line1 !== input.address.line1 ||
+        r.address.postalCode !== input.address.postalCode;
+      await ctx.db.transaction(async (tx) => {
+        await tx
+          .update(restaurant)
+          .set({
+            name: input.name,
+            cuisine: input.cuisine ?? null,
+            description: input.description ?? null,
+            phone: input.phone ?? null,
+            prepMinutes: input.prepMinutes,
+            hours: input.hours,
+          })
+          .where(eq(restaurant.id, r.id));
+        await tx
+          .update(address)
+          .set({
+            line1: input.address.line1,
+            line2: input.address.line2 ?? null,
+            city: input.address.city,
+            state: input.address.state,
+            postalCode: input.address.postalCode,
+            // A new street address has no map position until it is looked up.
+            ...(moved ? { lat: null, lng: null } : {}),
+          })
+          .where(eq(address.id, r.addressId));
+      });
+      return { ok: true };
+    }),
+
+  inviteStaff: roleProcedure
+    .input(z.object({ restaurantId: z.uuid(), email: z.email() }))
+    .mutation(async ({ ctx, input }) => {
+      const mine = requireStaff(ctx.roles, input.restaurantId);
+      await ctx.db.insert(invite).values({
+        email: input.email.toLowerCase(),
+        role: "restaurant_staff",
+        coopId: mine.coopId,
+        restaurantId: input.restaurantId,
+        invitedBy: ctx.session.user.id,
+      });
+      return { ok: true };
+    }),
+
+  removeStaff: roleProcedure
+    .input(z.object({ restaurantId: z.uuid(), userId: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      if (input.userId === ctx.session.user.id) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "You can't remove yourself.",
+        });
+      }
+      await ctx.db
+        .delete(restaurantStaff)
+        .where(
+          and(
+            eq(restaurantStaff.restaurantId, input.restaurantId),
+            eq(restaurantStaff.userId, input.userId),
+          ),
+        );
+      return { ok: true };
+    }),
+
+  /** Earnings by day, week and month, top dishes and past orders. */
+  sales: roleProcedure
+    .input(z.object({ restaurantId: z.uuid() }))
+    .query(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      const since = new Date();
+      since.setHours(0, 0, 0, 0);
+      since.setDate(since.getDate() - 29);
+      const rows = await ctx.db.query.order.findMany({
+        where: and(
+          eq(order.restaurantId, input.restaurantId),
+          inArray(order.status, [
+            "accepted",
+            "ready",
+            "picked_up",
+            "delivered",
+          ]),
+          gte(order.placedAt, since),
+        ),
+        orderBy: desc(order.placedAt),
+        with: { items: true },
+      });
+      const startOf = (daysAgo: number) => {
+        const d = new Date();
+        d.setHours(0, 0, 0, 0);
+        d.setDate(d.getDate() - daysAgo);
+        return d;
+      };
+      const total = (from: Date) => {
+        const mine = rows.filter((o) => (o.placedAt ?? o.createdAt) >= from);
+        return {
+          cents: mine.reduce((s, o) => s + o.subtotalCents, 0),
+          orders: mine.length,
+        };
+      };
+      const days = Array.from({ length: 14 }, (_, i) => {
+        const from = startOf(13 - i);
+        const to = startOf(12 - i);
+        const mine = rows.filter((o) => {
+          const at = o.placedAt ?? o.createdAt;
+          return at >= from && (i === 13 || at < to);
+        });
+        return {
+          day: from,
+          cents: mine.reduce((s, o) => s + o.subtotalCents, 0),
+          orders: mine.length,
+        };
+      });
+      const dishes = new Map<string, { quantity: number; cents: number }>();
+      for (const o of rows) {
+        for (const i of o.items) {
+          const d = dishes.get(i.name) ?? { quantity: 0, cents: 0 };
+          d.quantity += i.quantity;
+          d.cents += i.quantity * i.unitPriceCents;
+          dishes.set(i.name, d);
+        }
+      }
+      return {
+        today: total(startOf(0)),
+        week: total(startOf(6)),
+        month: total(since),
+        days,
+        topDishes: [...dishes.entries()]
+          .map(([name, d]) => ({ name, ...d }))
+          .sort((a, b) => b.quantity - a.quantity)
+          .slice(0, 8),
+        orders: rows.slice(0, 40).map((o) => ({
+          id: o.id,
+          number: o.number,
+          status: o.status,
+          placedAt: o.placedAt,
+          subtotalCents: o.subtotalCents,
+          items: o.items.reduce((s, i) => s + i.quantity, 0),
+        })),
+      };
     }),
 } satisfies TRPCRouterRecord;

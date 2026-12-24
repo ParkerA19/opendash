@@ -26,7 +26,7 @@ const CHOICES: { as: Experience; title: string; body: string }[] = [
 const TITLES: Record<Experience, string> = {
   customer: "Sign in to order",
   restaurant: "Sign in to your restaurant",
-  admin: "Sign in to your co-op",
+  admin: "Sign in as the operator",
 };
 
 function SignIn() {
@@ -120,7 +120,7 @@ function SignIn() {
           <div className="bg-muted rounded-xl p-4">
             <span className="block text-lg font-bold">Deliver</span>
             <span className="text-muted-foreground block text-sm">
-              Couriers use the OpenDash app on their phone.
+              Drivers use the OpenDash app on their phone.
             </span>
           </div>
         </div>
@@ -129,7 +129,7 @@ function SignIn() {
           onClick={() => setAs("admin")}
           className="text-muted-foreground hover:text-foreground mt-8 self-start text-xs underline"
         >
-          Sign in as a co-op admin
+          Sign in as the operator
         </button>
       </main>
     );
@@ -218,8 +218,8 @@ function SignIn() {
       ) : null}
       {as !== "customer" ? (
         <p className="text-muted-foreground mt-8 text-xs">
-          Use the email address your co-op has on file. If it hasn’t been
-          invited yet, you’ll be told after signing in.
+          Use the email address OpenDash has on file. If it hasn’t been invited
+          yet, you’ll be told after signing in.
         </p>
       ) : null}
     </main>

@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Platform,
@@ -15,83 +14,58 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   computeTotals,
   formatCents,
+  TIP_PERCENTS,
+  tipForPercent,
   VEHICLE_LABEL,
 } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, trpc } from "~/utils/api";
 import { useCart } from "~/utils/cart";
+import { AccountEnd, ProfileCard } from "./account";
+import { ChatScreen } from "./chat";
 import { Header, Tabs } from "./header";
 import {
   Body,
   Button,
   Card,
   Chip,
+  Choices,
   colors,
+  dayOf,
   Dot,
+  Field,
   Muted,
+  Notice,
+  Row,
   Screen,
+  scrollContent,
   Sheet,
+  Spinner,
   timeOf,
 } from "./ui";
 
 type Me = NonNullable<RouterOutputs["me"]["get"]>;
 type Restaurant = RouterOutputs["restaurant"]["bySlug"];
 type MenuItem = Restaurant["categories"][number]["items"][number];
+type SavedAddress = RouterOutputs["me"]["addresses"][number];
 
 type View_ =
   | { name: "home" }
   | { name: "restaurant"; slug: string }
+  | { name: "cart" }
   | { name: "checkout" }
-  | { name: "order"; id: string; from: "checkout" | "orders" };
+  | { name: "order"; id: string }
+  | { name: "chat"; id: string };
 
-const scrollContent = { gap: 16, paddingHorizontal: 20, paddingBottom: 32 };
+// ------------------------------------------------------------------- Home
 
-function Spinner() {
-  return (
-    <View className="flex-1 items-center justify-center">
-      <ActivityIndicator color={colors.green} />
-    </View>
-  );
-}
-
-function Row({
-  label,
-  value,
-  strong,
-}: {
-  label: string;
-  value: string;
-  strong?: boolean;
-}) {
-  return (
-    <View className="flex-row justify-between">
-      <Text
-        className={
-          strong
-            ? "text-foreground text-lg font-bold"
-            : "text-muted-foreground text-base"
-        }
-      >
-        {label}
-      </Text>
-      <Text
-        className={
-          strong
-            ? "text-foreground text-lg font-bold"
-            : "text-foreground text-base"
-        }
-      >
-        {value}
-      </Text>
-    </View>
-  );
-}
-
-// ------------------------------------------------------------ Restaurants
-
+/** Search and filters over the restaurant list. */
 function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
   const list = useQuery(trpc.restaurant.list.queryOptions());
+  const [search, setSearch] = useState("");
+  const [openOnly, setOpenOnly] = useState(false);
+  const [cuisine, setCuisine] = useState<string | null>(null);
   if (list.isLoading) return <Spinner />;
   if (!list.data) {
     return (
@@ -103,9 +77,107 @@ function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
       </View>
     );
   }
+  const cuisines = [
+    ...new Set(list.data.map((r) => r.cuisine).filter((c) => !!c)),
+  ] as string[];
+  const words = search.trim().toLowerCase();
+  const shown = list.data.filter(
+    (r) =>
+      (!openOnly || r.isOpen) &&
+      (!cuisine || r.cuisine === cuisine) &&
+      (!words ||
+        [r.name, r.cuisine ?? "", ...r.dishes].some((t) =>
+          t.toLowerCase().includes(words),
+        )),
+  );
+  const filtering = !!words || openOnly || !!cuisine;
+
   return (
-    <ScrollView contentContainerStyle={scrollContent}>
-      {list.data.map((r) => (
+    <ScrollView
+      contentContainerStyle={scrollContent}
+      keyboardShouldPersistTaps="handled"
+    >
+      <TextInput
+        accessibilityLabel="Search restaurants and dishes"
+        placeholder="Search restaurants and dishes"
+        placeholderTextColor={colors.muted}
+        value={search}
+        onChangeText={setSearch}
+        autoCorrect={false}
+        clearButtonMode="while-editing"
+        returnKeyType="search"
+        style={{
+          height: 48,
+          borderRadius: 12,
+          backgroundColor: colors.soft,
+          paddingHorizontal: 14,
+          fontSize: 16,
+          color: colors.ink,
+        }}
+      />
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ marginHorizontal: -20 }}
+        contentContainerStyle={{ gap: 8, paddingHorizontal: 20 }}
+      >
+        {[
+          ["open", "Open now", openOnly, () => setOpenOnly((v) => !v)] as const,
+          ...cuisines.map(
+            (c) =>
+              [
+                c,
+                c,
+                cuisine === c,
+                () => setCuisine((v) => (v === c ? null : c)),
+              ] as const,
+          ),
+        ].map(([key, label, on, press]) => (
+          <Pressable
+            key={key}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ selected: on }}
+            onPress={press}
+            style={{
+              height: 40,
+              paddingHorizontal: 14,
+              borderRadius: 20,
+              alignItems: "center",
+              justifyContent: "center",
+              borderWidth: 1,
+              borderColor: on ? colors.green : colors.line,
+              backgroundColor: on ? colors.tint : "#FFFFFF",
+            }}
+          >
+            <Text
+              style={{ fontSize: 14, fontWeight: "600", color: colors.ink }}
+            >
+              {label}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+
+      {shown.length === 0 ? (
+        <View className="items-center gap-3 py-8">
+          <Body className="text-center font-semibold">
+            Nothing matches that
+          </Body>
+          {filtering ? (
+            <Button
+              label="Clear search and filters"
+              variant="ghost"
+              onPress={() => {
+                setSearch("");
+                setOpenOnly(false);
+                setCuisine(null);
+              }}
+            />
+          ) : null}
+        </View>
+      ) : null}
+      {shown.map((r) => (
         <Pressable
           key={r.id}
           accessibilityRole="button"
@@ -123,16 +195,17 @@ function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
               </View>
               {r.isOpen ? null : <Chip>Closed</Chip>}
             </View>
+            {r.description ? <Body>{r.description}</Body> : null}
             <Muted>
-              About {r.prepMinutes + 15} min · {formatCents(r.deliveryFeeCents)}{" "}
-              delivery
+              About {r.prepMinutes + 15} min · Delivery from{" "}
+              {formatCents(r.deliveryFromCents)}
             </Muted>
           </Card>
         </Pressable>
       ))}
       <Muted className="text-center">
-        Delivered by {list.data[0]?.coopName ?? "your local co-op"}. Couriers
-        keep the whole delivery fee and tip.
+        Your driver keeps their whole pay and tip. OpenDash adds only the card
+        processing fee.
       </Muted>
     </ScrollView>
   );
@@ -248,6 +321,14 @@ function OptionPicker({
   );
 }
 
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function clock(time: string) {
+  const [h = 0, m = 0] = time.split(":").map(Number);
+  const hour = h % 12 === 0 ? 12 : h % 12;
+  return `${hour}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "am" : "pm"}`;
+}
+
 function Menu({
   slug,
   cartOwner,
@@ -318,13 +399,22 @@ function Menu({
     <>
       <ScrollView contentContainerStyle={scrollContent}>
         {r.isOpen ? null : (
-          <View className="bg-warn rounded-xl p-3">
-            <Text className="text-warn-foreground text-base">
-              {r.name} isn’t taking orders right now. You can still look at the
-              menu.
-            </Text>
-          </View>
+          <Notice>
+            {r.name} isn’t taking orders right now. You can still look at the
+            menu.
+          </Notice>
         )}
+        <View className="gap-1">
+          {r.description ? <Body>{r.description}</Body> : null}
+          <Muted>
+            {r.line1}, {r.city}
+            {r.hours?.[new Date().getDay()]
+              ? ` · Open today ${clock(r.hours[new Date().getDay()]?.[0] ?? "")} to ${clock(r.hours[new Date().getDay()]?.[1] ?? "")}`
+              : r.hours
+                ? ` · Closed on ${WEEKDAYS[new Date().getDay()]}`
+                : ""}
+          </Muted>
+        </View>
         {r.categories.map((c) => (
           <View key={c.id} className="gap-2">
             <Text className="text-foreground text-xl font-bold">{c.name}</Text>
@@ -403,35 +493,111 @@ function Menu({
   );
 }
 
-// --------------------------------------------------------------- Checkout
+// ------------------------------------------------------------------- Cart
 
-const TIPS = [0, 200, 300, 500];
-
-function Field({
-  label,
-  flex,
-  ...props
-}: React.ComponentProps<typeof TextInput> & { label: string; flex?: number }) {
+function Cart({
+  cartOwner,
+  onCheckout,
+  onBrowse,
+  onAddMore,
+}: {
+  cartOwner: string;
+  onCheckout: () => void;
+  onBrowse: () => void;
+  onAddMore: () => void;
+}) {
+  const { cart, setQuantity, setNote, subtotalCents } = useCart(cartOwner);
+  if (!cart) {
+    return (
+      <View className="flex-1 items-center justify-center gap-3 px-6">
+        <Body className="font-semibold">Your cart is empty</Body>
+        <Button label="Browse restaurants" onPress={onBrowse} />
+      </View>
+    );
+  }
   return (
-    <View style={{ gap: 4, flex }}>
-      <Muted className="font-semibold">{label}</Muted>
-      <TextInput
-        accessibilityLabel={label}
-        placeholderTextColor={colors.muted}
-        style={{
-          height: 48,
-          borderWidth: 1,
-          borderColor: colors.line,
-          borderRadius: 12,
-          paddingHorizontal: 12,
-          fontSize: 16,
-          color: colors.ink,
-        }}
-        {...props}
-      />
-    </View>
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      style={{ flex: 1 }}
+    >
+      <ScrollView
+        contentContainerStyle={scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Card className="gap-3">
+          {cart.lines.map((l) => (
+            <View key={l.key} className="flex-row items-center gap-3">
+              <View className="flex-1">
+                <Body className="font-semibold">{l.name}</Body>
+                {l.optionNames.length > 0 ? (
+                  <Muted>{l.optionNames.join(", ")}</Muted>
+                ) : null}
+                <Muted>{formatCents(l.unitPriceCents * l.quantity)}</Muted>
+              </View>
+              <View className="border-border flex-row items-center rounded-full border">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    l.quantity === 1
+                      ? `Remove ${l.name}`
+                      : `One fewer ${l.name}`
+                  }
+                  onPress={() => setQuantity(l.key, l.quantity - 1)}
+                  style={{
+                    width: 44,
+                    height: 44,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text className="text-primary text-xl font-semibold">−</Text>
+                </Pressable>
+                <Text className="text-foreground w-6 text-center text-base font-semibold">
+                  {l.quantity}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`One more ${l.name}`}
+                  onPress={() => setQuantity(l.key, l.quantity + 1)}
+                  style={{
+                    width: 44,
+                    height: 44,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text className="text-primary text-xl font-semibold">+</Text>
+                </Pressable>
+              </View>
+            </View>
+          ))}
+          <Button label="Add more food" variant="quiet" onPress={onAddMore} />
+        </Card>
+        <Card className="gap-3">
+          <Field
+            label="Note for the kitchen"
+            placeholder="Allergies, no onions, extra napkins"
+            value={cart.note}
+            onChangeText={setNote}
+            maxLength={240}
+            multiline
+          />
+        </Card>
+        <Card className="gap-1.5">
+          <Row label="Food" value={formatCents(subtotalCents)} strong />
+          <Muted>Delivery, tip and the card fee are shown at checkout.</Muted>
+        </Card>
+      </ScrollView>
+      <View className="border-border border-t px-5 pt-3 pb-2">
+        <Button label="Go to checkout" onPress={onCheckout} />
+      </View>
+    </KeyboardAvoidingView>
   );
 }
+
+// --------------------------------------------------------------- Checkout
+
+type Tip = (typeof TIP_PERCENTS)[number] | "other";
 
 function Checkout({
   me,
@@ -444,13 +610,8 @@ function Checkout({
   onPlaced: (orderId: string) => void;
   onBrowse: () => void;
 }) {
-  const { cart, setQuantity, clear, subtotalCents } = useCart(cartOwner);
-  const restaurant = useQuery(
-    trpc.restaurant.bySlug.queryOptions(
-      { slug: cart?.restaurantSlug ?? "" },
-      { enabled: !!cart },
-    ),
-  );
+  const { cart, clear, subtotalCents } = useCart(cartOwner);
+  const saved = useQuery(trpc.me.addresses.queryOptions());
   const d = me.lastDropoff;
   const [form, setForm] = useState({
     name: me.name,
@@ -464,7 +625,26 @@ function Checkout({
   });
   const set = (key: keyof typeof form) => (text: string) =>
     setForm((f) => ({ ...f, [key]: text }));
-  const [tipCents, setTipCents] = useState(300);
+  const [tip, setTip] = useState<Tip>(15);
+  const [otherTip, setOtherTip] = useState("");
+  const tipCents =
+    tip === "other"
+      ? Math.max(0, Math.round(Number(otherTip) * 100) || 0)
+      : tipForPercent(subtotalCents, tip);
+
+  const addressReady =
+    form.line1.trim().length >= 3 && form.postalCode.trim().length >= 3;
+  const quote = useQuery(
+    trpc.order.quote.queryOptions(
+      {
+        restaurantId: cart?.restaurantId ?? "",
+        dropoff: addressReady
+          ? { line1: form.line1.trim(), postalCode: form.postalCode.trim() }
+          : undefined,
+      },
+      { enabled: !!cart, placeholderData: (prev) => prev },
+    ),
+  );
 
   const place = useMutation(
     trpc.order.place.mutationOptions({
@@ -488,8 +668,16 @@ function Checkout({
     );
   }
 
-  const fees = restaurant.data?.fees;
-  const totals = fees ? computeTotals({ subtotalCents, tipCents, fees }) : null;
+  const q = quote.data;
+  const totals = q
+    ? computeTotals({
+        subtotalCents,
+        deliveryFeeCents: q.deliveryFeeCents,
+        tipCents,
+        fees: q.fees,
+      })
+    : null;
+  const backCents = q ? q.deliveryFeeCents - q.driverPayCents : 0;
   const missing =
     form.line1.trim().length < 3
       ? "Add a street address"
@@ -502,6 +690,8 @@ function Checkout({
           : form.phone.trim().length < 7
             ? "Add a phone number"
             : null;
+  const usingSaved = (a: SavedAddress) =>
+    a.line1 === form.line1 && a.postalCode === form.postalCode;
 
   return (
     <KeyboardAvoidingView
@@ -514,56 +704,30 @@ function Checkout({
       >
         <Card className="gap-3">
           <Text className="text-foreground text-lg font-bold">
-            {cart.restaurantName}
-          </Text>
-          {cart.lines.map((l) => (
-            <View key={l.key} className="flex-row items-center gap-3">
-              <View className="flex-1">
-                <Body>{l.name}</Body>
-                {l.optionNames.length > 0 ? (
-                  <Muted>{l.optionNames.join(", ")}</Muted>
-                ) : null}
-                <Muted>{formatCents(l.unitPriceCents * l.quantity)}</Muted>
-              </View>
-              <View className="border-border flex-row items-center rounded-full border">
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`One fewer ${l.name}`}
-                  onPress={() => setQuantity(l.key, l.quantity - 1)}
-                  style={{
-                    width: 40,
-                    height: 40,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Text className="text-primary text-xl font-semibold">−</Text>
-                </Pressable>
-                <Text className="text-foreground w-6 text-center text-base font-semibold">
-                  {l.quantity}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`One more ${l.name}`}
-                  onPress={() => setQuantity(l.key, l.quantity + 1)}
-                  style={{
-                    width: 40,
-                    height: 40,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Text className="text-primary text-xl font-semibold">+</Text>
-                </Pressable>
-              </View>
-            </View>
-          ))}
-        </Card>
-
-        <Card className="gap-3">
-          <Text className="text-foreground text-lg font-bold">
             Where should it go?
           </Text>
+          {saved.data && saved.data.length > 0 ? (
+            <Choices
+              wrap
+              options={saved.data.map(
+                (a) => [a.id, a.label ?? a.line1] as const,
+              )}
+              value={saved.data.find(usingSaved)?.id ?? null}
+              onChange={(id) => {
+                const a = saved.data.find((x) => x.id === id);
+                if (!a) return;
+                setForm((f) => ({
+                  ...f,
+                  line1: a.line1,
+                  line2: a.line2 ?? "",
+                  city: a.city,
+                  state: a.state,
+                  postalCode: a.postalCode,
+                  notes: a.notes ?? "",
+                }));
+              }}
+            />
+          ) : null}
           <Field
             label="Street address"
             value={form.line1}
@@ -599,8 +763,8 @@ function Checkout({
             />
           </View>
           <Field
-            label="Note for the courier"
-            placeholder="Gate code, which door, where to leave it"
+            label="Note for the driver"
+            placeholder="Buzzer, which door, where to leave it"
             value={form.notes}
             onChangeText={set("notes")}
             maxLength={240}
@@ -618,7 +782,7 @@ function Checkout({
             autoComplete="name"
           />
           <Field
-            label="Phone (only your courier sees this)"
+            label="Phone (only your driver sees this)"
             value={form.phone}
             onChangeText={set("phone")}
             keyboardType="phone-pad"
@@ -629,63 +793,81 @@ function Checkout({
         <Card className="gap-3">
           <View className="gap-0.5">
             <Text className="text-foreground text-lg font-bold">
-              Tip your courier
+              Tip your driver
             </Text>
             <Muted>
-              The whole tip goes to the courier, along with the delivery fee.
+              The whole tip goes to your driver, who sees it before accepting.
             </Muted>
           </View>
-          <View className="flex-row gap-2">
-            {TIPS.map((t) => (
-              <Pressable
-                key={t}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  t === 0 ? "No tip" : `Tip ${formatCents(t)}`
-                }
-                accessibilityState={{ selected: tipCents === t }}
-                onPress={() => setTipCents(t)}
-                className={
-                  tipCents === t
-                    ? "border-primary bg-accent h-11 flex-1 items-center justify-center rounded-xl border"
-                    : "border-border h-11 flex-1 items-center justify-center rounded-xl border"
-                }
-              >
-                <Text className="text-foreground text-sm font-semibold">
-                  {t === 0 ? "No tip" : formatCents(t)}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
+          <Choices<Tip>
+            options={[
+              ...TIP_PERCENTS.map(
+                (p) =>
+                  [
+                    p,
+                    `${p}%\n${formatCents(tipForPercent(subtotalCents, p))}`,
+                  ] as const,
+              ),
+              ["other", "Other"] as const,
+            ]}
+            value={tip}
+            onChange={setTip}
+          />
+          {tip === "other" ? (
+            <Field
+              label="Tip in dollars (0 for no tip)"
+              value={otherTip}
+              onChangeText={setOtherTip}
+              keyboardType="decimal-pad"
+              placeholder="0.00"
+            />
+          ) : null}
         </Card>
 
-        {totals ? (
+        <Card className="gap-3">
+          <Text className="text-foreground text-lg font-bold">Payment</Text>
+          <Notice>
+            Test payments are on. No card is charged for this order.
+          </Notice>
+        </Card>
+
+        {totals && q ? (
           <Card className="gap-1.5">
             <Row label="Food" value={formatCents(totals.subtotalCents)} />
             <Row
-              label="Delivery"
+              label={`Delivery, ${q.trip.assumed ? "about " : ""}${q.trip.miles} mi`}
               value={formatCents(totals.deliveryFeeCents)}
             />
-            <Row
-              label="Service fee"
-              value={formatCents(totals.serviceFeeCents)}
-            />
             <Row label="Tip" value={formatCents(totals.tipCents)} />
+            {totals.serviceFeeCents > 0 ? (
+              <Row
+                label="OpenDash fee"
+                value={formatCents(totals.serviceFeeCents)}
+              />
+            ) : null}
+            {totals.processingFeeCents > 0 ? (
+              <Row
+                label="Card processing fee"
+                value={formatCents(totals.processingFeeCents)}
+              />
+            ) : null}
             <View className="border-border mt-1 border-t pt-2">
               <Row
-                label="Total"
+                label="Total, at most"
                 value={formatCents(totals.totalCents)}
                 strong
               />
             </View>
+            <Muted className="mt-1">
+              This is the most you can pay, and it never goes up. Your card is
+              only charged when the food arrives. Delivery then costs exactly
+              what your driver earned, so about {formatCents(backCents)} of the
+              delivery price should come off. OpenDash keeps nothing: the only
+              fee is what the card company charges.
+            </Muted>
           </Card>
         ) : null}
 
-        <View className="bg-warn rounded-xl p-3">
-          <Text className="text-warn-foreground text-base">
-            Test payments are on. No card is charged for this order.
-          </Text>
-        </View>
         {place.error ? (
           <Text
             accessibilityRole="alert"
@@ -724,6 +906,7 @@ function Checkout({
               tipCents,
               name: form.name,
               phone: form.phone,
+              note: cart.note.trim() || undefined,
             })
           }
         />
@@ -748,6 +931,7 @@ function orderHeadline(o: {
   status: string;
   restaurantName: string;
   courierFirstName?: string | null;
+  arrived?: boolean;
 }) {
   switch (o.status) {
     case "rejected":
@@ -757,11 +941,13 @@ function orderHeadline(o: {
     case "delivered":
       return "Delivered. Enjoy!";
     case "picked_up":
-      return `${o.courierFirstName ?? "Your courier"} is on the way`;
+      return `${o.courierFirstName ?? "Your driver"} is on the way`;
     case "placed":
       return `Waiting for ${o.restaurantName} to accept`;
     default:
-      return `${o.restaurantName} is preparing your order`;
+      return o.arrived
+        ? `${o.courierFirstName ?? "Your driver"} is at the restaurant`
+        : `${o.restaurantName} is preparing your order`;
   }
 }
 
@@ -778,9 +964,20 @@ function useOrder(id: string) {
   );
 }
 
-function OrderDetail({ id }: { id: string }) {
+function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
   const q = useOrder(id);
   const o = q.data;
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: trpc.order.pathKey() });
+  const cancel = useMutation(
+    trpc.order.cancel.mutationOptions({
+      onSuccess: refresh,
+      onError: (e) => Alert.alert("Couldn’t cancel", e.message),
+    }),
+  );
+  const keepWaiting = useMutation(
+    trpc.order.keepWaiting.mutationOptions({ onSuccess: refresh }),
+  );
   if (q.isLoading) return <Spinner />;
   if (!o) {
     return (
@@ -799,6 +996,20 @@ function OrderDetail({ id }: { id: string }) {
       o.events.find((e) => e.subject === "order" && e.toStatus === status)
         ?.createdAt,
     );
+  const t = o.totals;
+  const confirmCancel = () =>
+    Alert.alert(
+      "Cancel this order?",
+      `Nothing is charged. The ${formatCents(t.holdCents)} held on your card is released.`,
+      [
+        { text: "Keep my order", style: "cancel" },
+        {
+          text: "Cancel order",
+          style: "destructive",
+          onPress: () => cancel.mutate({ id }),
+        },
+      ],
+    );
 
   return (
     <ScrollView contentContainerStyle={scrollContent}>
@@ -808,15 +1019,48 @@ function OrderDetail({ id }: { id: string }) {
         </Chip>
       ) : null}
 
-      {stopped ? (
-        <View className="bg-warn rounded-xl p-3">
-          <Text className="text-warn-foreground text-base">
-            {stopNote ? `Reason: ${stopNote}. ` : ""}
-            {o.refunded
-              ? `Your payment of ${formatCents(o.totals.totalCents)} was refunded.`
-              : ""}
+      {o.noDriverNotice && !stopped ? (
+        <Card className="gap-3">
+          <Text className="text-foreground text-lg font-bold">
+            We haven’t found a driver yet
           </Text>
-        </View>
+          <Body>
+            Every driver nearby has been asked and we are still trying. You can
+            keep waiting, or cancel and pay nothing.
+          </Body>
+          <Button
+            label="Keep waiting"
+            busy={keepWaiting.isPending}
+            onPress={() => keepWaiting.mutate({ id })}
+          />
+          <Button
+            label="Cancel and pay nothing"
+            variant="ghost"
+            busy={cancel.isPending}
+            onPress={confirmCancel}
+          />
+        </Card>
+      ) : null}
+
+      {o.chat.open ? (
+        <Button
+          label={
+            o.chat.unread > 0
+              ? `Message ${o.delivery?.courierFirstName ?? "your driver"} · ${o.chat.unread} new`
+              : `Message ${o.delivery?.courierFirstName ?? "your driver"}`
+          }
+          variant={o.chat.unread > 0 ? "primary" : "ghost"}
+          onPress={onChat}
+        />
+      ) : null}
+
+      {stopped ? (
+        <Notice>
+          {stopNote ? `${stopNote}. ` : ""}
+          {o.refunded
+            ? `Nothing was charged. The ${formatCents(t.holdCents)} held on your card was released.`
+            : ""}
+        </Notice>
       ) : (
         <Card className="gap-0">
           {STEPS.map((step, i) => {
@@ -857,8 +1101,8 @@ function OrderDetail({ id }: { id: string }) {
                     {done ? when(step.status) : ""}
                     {step.status === "accepted" && o.delivery
                       ? o.delivery.courierFirstName
-                        ? ` · ${o.delivery.courierFirstName} will deliver it${o.delivery.vehicle ? ` by ${VEHICLE_LABEL[o.delivery.vehicle].toLowerCase()}` : ""}`
-                        : " · Finding a courier"
+                        ? ` · ${o.delivery.courierFirstName}${o.delivery.vehicle ? `, by ${VEHICLE_LABEL[o.delivery.vehicle].toLowerCase()},` : ""} ${reached >= 3 ? "delivers it" : o.delivery.arrivedAt ? "is at the restaurant" : "will deliver it"}`
+                        : " · A driver is matched as your food gets close to ready"
                       : ""}
                   </Muted>
                 </View>
@@ -867,6 +1111,15 @@ function OrderDetail({ id }: { id: string }) {
           })}
         </Card>
       )}
+
+      {o.canCancel && !o.noDriverNotice ? (
+        <Button
+          label="Cancel order"
+          variant="ghost"
+          busy={cancel.isPending}
+          onPress={confirmCancel}
+        />
+      ) : null}
 
       <Card className="gap-1">
         <Muted className="font-semibold uppercase">Delivering to</Muted>
@@ -882,7 +1135,9 @@ function OrderDetail({ id }: { id: string }) {
       </Card>
 
       <Card className="gap-2">
-        <Muted className="font-semibold uppercase">Your order</Muted>
+        <Muted className="font-semibold uppercase">
+          {t.settled ? "Receipt" : "Your order"}
+        </Muted>
         {o.items.map((i) => (
           <View key={i.id} className="flex-row justify-between gap-3">
             <View className="flex-1">
@@ -896,22 +1151,73 @@ function OrderDetail({ id }: { id: string }) {
             <Body>{formatCents(i.unitPriceCents * i.quantity)}</Body>
           </View>
         ))}
+        {o.note ? <Muted>Note for the kitchen: {o.note}</Muted> : null}
         <View className="border-border mt-1 gap-1.5 border-t pt-3">
-          <Row label="Food" value={formatCents(o.totals.subtotalCents)} />
-          <Row
-            label="Delivery"
-            value={formatCents(o.totals.deliveryFeeCents)}
-          />
-          <Row
-            label="Service fee"
-            value={formatCents(o.totals.serviceFeeCents)}
-          />
-          <Row label="Tip" value={formatCents(o.totals.tipCents)} />
-          <Row label="Total" value={formatCents(o.totals.totalCents)} strong />
+          <Row label="Food" value={formatCents(t.subtotalCents)} />
+          {t.settled ? (
+            <>
+              <Row
+                label="Delivery, paid to your driver"
+                value={formatCents(t.deliveryFeeCents - t.deliveryRefundCents)}
+              />
+              <Row label="Tip" value={formatCents(t.tipCents)} />
+              {t.serviceFeeCents > 0 ? (
+                <Row
+                  label="OpenDash fee"
+                  value={formatCents(t.serviceFeeCents)}
+                />
+              ) : null}
+              <Row
+                label="Card processing fee"
+                value={formatCents(t.processingFeeCents)}
+              />
+              <Row
+                label="Charged to your card"
+                value={formatCents(t.totalCents)}
+                strong
+              />
+              {t.holdCents > t.totalCents ? (
+                <Muted>
+                  {formatCents(t.holdCents)} was held at checkout, so{" "}
+                  {formatCents(t.holdCents - t.totalCents)} was never charged.
+                  The delivery price was {formatCents(t.deliveryFeeCents)} and
+                  your driver earned{" "}
+                  {formatCents(t.deliveryFeeCents - t.deliveryRefundCents)}.
+                </Muted>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <Row label="Delivery" value={formatCents(t.deliveryFeeCents)} />
+              <Row label="Tip" value={formatCents(t.tipCents)} />
+              {t.serviceFeeCents > 0 ? (
+                <Row
+                  label="OpenDash fee"
+                  value={formatCents(t.serviceFeeCents)}
+                />
+              ) : null}
+              <Row
+                label="Card processing fee"
+                value={formatCents(t.processingFeeCents)}
+              />
+              <Row
+                label={stopped ? "Total" : "Held on your card"}
+                value={formatCents(t.holdCents)}
+                strong
+              />
+              {stopped ? null : (
+                <Muted>
+                  You are charged when the food arrives, and never more than
+                  this. About {formatCents(t.deliveryRefundCents)} of the
+                  delivery price should come off.
+                </Muted>
+              )}
+            </>
+          )}
         </View>
       </Card>
 
-      {o.ledger ? (
+      {o.ledger && t.settled ? (
         <Card className="gap-1.5">
           <Muted className="font-semibold uppercase">
             Where your money went
@@ -921,14 +1227,14 @@ function OrderDetail({ id }: { id: string }) {
             value={formatCents(o.ledger.restaurantCents)}
           />
           <Row
-            label="Your courier"
+            label={`${o.delivery?.courierFirstName ?? "Your driver"}, pay and tip`}
             value={formatCents(o.ledger.courierCents)}
           />
-          <Row label={o.coopName} value={formatCents(o.ledger.coopCents)} />
           <Row
-            label="Card processing"
+            label="Card company"
             value={formatCents(o.ledger.processorCents)}
           />
+          <Row label="OpenDash" value={formatCents(o.ledger.coopCents)} />
         </Card>
       ) : null}
     </ScrollView>
@@ -968,12 +1274,8 @@ function OrderList({ onOpen }: { onOpen: (id: string) => void }) {
                   {o.restaurantName}
                 </Text>
                 <Muted>
-                  #{o.number} ·{" "}
-                  {o.placedAt?.toLocaleDateString([], {
-                    month: "short",
-                    day: "numeric",
-                  })}{" "}
-                  · {formatCents(o.totalCents)}
+                  #{o.number} · {dayOf(o.placedAt)} ·{" "}
+                  {formatCents(o.totalCents)}
                 </Muted>
               </View>
               <Chip
@@ -1005,14 +1307,232 @@ function OrderList({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
+// ---------------------------------------------------------------- Account
+
+const EMPTY_ADDRESS = {
+  label: "",
+  line1: "",
+  line2: "",
+  city: "",
+  state: "",
+  postalCode: "",
+  notes: "",
+};
+
+function AddressSheet({
+  address,
+  onClose,
+}: {
+  address: SavedAddress | null;
+  onClose: () => void;
+}) {
+  const [form, setForm] = useState(
+    address
+      ? {
+          label: address.label ?? "",
+          line1: address.line1,
+          line2: address.line2 ?? "",
+          city: address.city,
+          state: address.state,
+          postalCode: address.postalCode,
+          notes: address.notes ?? "",
+        }
+      : EMPTY_ADDRESS,
+  );
+  const set = (key: keyof typeof form) => (text: string) =>
+    setForm((f) => ({ ...f, [key]: text }));
+  const done = () => {
+    void queryClient.invalidateQueries({ queryKey: trpc.me.pathKey() });
+    onClose();
+  };
+  const save = useMutation(
+    trpc.me.saveAddress.mutationOptions({ onSuccess: done }),
+  );
+  const remove = useMutation(
+    trpc.me.deleteAddress.mutationOptions({ onSuccess: done }),
+  );
+  const ok =
+    form.line1.trim().length >= 3 &&
+    form.city.trim().length >= 2 &&
+    form.state.trim().length >= 2 &&
+    form.postalCode.trim().length >= 3;
+  return (
+    <Sheet onClose={onClose}>
+      <ScrollView
+        contentContainerStyle={{ gap: 12, padding: 20 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Text style={{ fontSize: 22, fontWeight: "700", color: colors.ink }}>
+          {address ? "Edit address" : "Add an address"}
+        </Text>
+        <Field
+          label="Name for this address"
+          placeholder="Home, Work"
+          value={form.label}
+          onChangeText={set("label")}
+          maxLength={30}
+        />
+        <Field
+          label="Street address"
+          value={form.line1}
+          onChangeText={set("line1")}
+        />
+        <Field
+          label="Apt or unit"
+          value={form.line2}
+          onChangeText={set("line2")}
+        />
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <Field
+            label="City"
+            flex={3}
+            value={form.city}
+            onChangeText={set("city")}
+          />
+          <Field
+            label="State"
+            flex={1.4}
+            value={form.state}
+            onChangeText={set("state")}
+            autoCapitalize="characters"
+          />
+          <Field
+            label="ZIP"
+            flex={2}
+            value={form.postalCode}
+            onChangeText={set("postalCode")}
+            keyboardType="numbers-and-punctuation"
+          />
+        </View>
+        <Field
+          label="Note for the driver"
+          value={form.notes}
+          onChangeText={set("notes")}
+          maxLength={240}
+        />
+        {save.error ? (
+          <Text
+            accessibilityRole="alert"
+            style={{ color: "#B3261E", fontSize: 16 }}
+          >
+            {save.error.message}
+          </Text>
+        ) : null}
+        <Button
+          label="Save address"
+          busy={save.isPending}
+          disabled={!ok}
+          onPress={() =>
+            save.mutate({
+              id: address?.id,
+              label: form.label.trim() || undefined,
+              line1: form.line1,
+              line2: form.line2.trim() || undefined,
+              city: form.city,
+              state: form.state,
+              postalCode: form.postalCode,
+              notes: form.notes.trim() || undefined,
+            })
+          }
+        />
+        {address ? (
+          <Button
+            label="Remove this address"
+            variant="quiet"
+            busy={remove.isPending}
+            onPress={() => remove.mutate({ id: address.id })}
+          />
+        ) : null}
+      </ScrollView>
+    </Sheet>
+  );
+}
+
+function Account({ me }: { me: Me }) {
+  const saved = useQuery(trpc.me.addresses.queryOptions());
+  const [editing, setEditing] = useState<SavedAddress | "new" | null>(null);
+  return (
+    <ScrollView
+      contentContainerStyle={scrollContent}
+      keyboardShouldPersistTaps="handled"
+    >
+      <ProfileCard me={me} />
+      <Card className="gap-3">
+        <Text className="text-foreground text-lg font-bold">
+          Saved addresses
+        </Text>
+        {saved.data?.length === 0 ? (
+          <Muted className="text-base">
+            Addresses you order to are saved here.
+          </Muted>
+        ) : null}
+        {saved.data?.map((a) => (
+          <Pressable
+            key={a.id}
+            accessibilityRole="button"
+            accessibilityLabel={`Edit ${a.label ?? a.line1}`}
+            onPress={() => setEditing(a)}
+            className="border-border flex-row items-center gap-3 border-t pt-3 active:opacity-70"
+          >
+            <View className="flex-1">
+              <Body className="font-semibold">{a.label ?? a.line1}</Body>
+              <Muted>
+                {a.line1}
+                {a.line2 ? `, ${a.line2}` : ""}, {a.city}
+              </Muted>
+            </View>
+            <Text className="text-primary text-base font-semibold">Edit</Text>
+          </Pressable>
+        ))}
+        <Button
+          label="Add an address"
+          variant="ghost"
+          onPress={() => setEditing("new")}
+        />
+      </Card>
+      <Card className="gap-2">
+        <Text className="text-foreground text-lg font-bold">Payment</Text>
+        <Muted className="text-base">
+          Test payments are on, so there are no cards to save yet. Saved cards
+          arrive with real payments.
+        </Muted>
+      </Card>
+      <Card className="gap-2">
+        <Text className="text-foreground text-lg font-bold">Notifications</Text>
+        <Muted className="text-base">
+          Order updates show in the app while it is open. Phone notifications
+          are not switched on yet.
+        </Muted>
+      </Card>
+      <AccountEnd />
+      {editing ? (
+        <AddressSheet
+          address={editing === "new" ? null : editing}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+    </ScrollView>
+  );
+}
+
 // ------------------------------------------------------------------ Shell
 
 const CUSTOMER_TABS = [
-  ["restaurants", "Restaurants"],
+  ["restaurants", "Home"],
   ["orders", "Orders"],
+  ["account", "Account"],
 ] as const;
+type CustomerTab = (typeof CUSTOMER_TABS)[number][0];
 
-function OrderScreen({ id, onBack }: { id: string; onBack: () => void }) {
+function OrderScreen({
+  id,
+  onBack,
+  onChat,
+}: {
+  id: string;
+  onBack: () => void;
+  onChat: () => void;
+}) {
   const q = useOrder(id);
   const o = q.data;
   return (
@@ -1023,22 +1543,25 @@ function OrderScreen({ id, onBack }: { id: string; onBack: () => void }) {
         eyebrow={o ? `Order #${o.number} · ${o.restaurant.name}` : " "}
         title={
           o
-            ? orderHeadline({
-                status: o.status,
-                restaurantName: o.restaurant.name,
-                courierFirstName: o.delivery?.courierFirstName,
-              })
+            ? o.waitingForDriver && o.noDriverNotice
+              ? "Still looking for a driver"
+              : orderHeadline({
+                  status: o.status,
+                  restaurantName: o.restaurant.name,
+                  courierFirstName: o.delivery?.courierFirstName,
+                  arrived: !!o.delivery?.arrivedAt,
+                })
             : "Your order"
         }
       />
-      <OrderDetail id={id} />
+      <OrderDetail id={id} onChat={onChat} />
     </Screen>
   );
 }
 
 export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
   const [view, setView] = useState<View_>({ name: "home" });
-  const [tab, setTab] = useState<"restaurants" | "orders">("restaurants");
+  const [tab, setTab] = useState<CustomerTab>("restaurants");
   const { cart, count, subtotalCents } = useCart(cartOwner);
   const menu = useQuery(
     trpc.restaurant.bySlug.queryOptions(
@@ -1052,13 +1575,37 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
       <Screen>
         <Header
           onBack={() => setView({ name: "home" })}
-          backLabel="Restaurants"
+          backLabel="Home"
           eyebrow={menu.data?.cuisine ?? " "}
           title={menu.data?.name ?? " "}
         />
         <Menu
           slug={view.slug}
           cartOwner={cartOwner}
+          onCheckout={() => setView({ name: "cart" })}
+        />
+      </Screen>
+    );
+  }
+  if (view.name === "cart") {
+    const back = () =>
+      setView(
+        cart
+          ? { name: "restaurant", slug: cart.restaurantSlug }
+          : { name: "home" },
+      );
+    return (
+      <Screen>
+        <Header
+          onBack={back}
+          backLabel={cart ? "Menu" : "Home"}
+          eyebrow={cart?.restaurantName}
+          title="Your cart"
+        />
+        <Cart
+          cartOwner={cartOwner}
+          onBrowse={() => setView({ name: "home" })}
+          onAddMore={back}
           onCheckout={() => setView({ name: "checkout" })}
         />
       </Screen>
@@ -1068,21 +1615,16 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
     return (
       <Screen>
         <Header
-          onBack={() =>
-            setView(
-              cart
-                ? { name: "restaurant", slug: cart.restaurantSlug }
-                : { name: "home" },
-            )
-          }
-          backLabel={cart ? "Menu" : "Restaurants"}
+          onBack={() => setView({ name: "cart" })}
+          backLabel="Cart"
+          eyebrow={cart?.restaurantName}
           title="Checkout"
         />
         <Checkout
           me={me}
           cartOwner={cartOwner}
           onBrowse={() => setView({ name: "home" })}
-          onPlaced={(id) => setView({ name: "order", id, from: "checkout" })}
+          onPlaced={(id) => setView({ name: "order", id })}
         />
       </Screen>
     );
@@ -1095,6 +1637,16 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
           setTab("orders");
           setView({ name: "home" });
         }}
+        onChat={() => setView({ name: "chat", id: view.id })}
+      />
+    );
+  }
+  if (view.name === "chat") {
+    return (
+      <ChatScreen
+        orderId={view.id}
+        backLabel="Order"
+        onBack={() => setView({ name: "order", id: view.id })}
       />
     );
   }
@@ -1103,24 +1655,30 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
     <Screen>
       <Header
         eyebrow={me.name ? `Hi, ${me.name.split(" ")[0]}` : "Hi there"}
-        title={tab === "orders" ? "Your orders" : "What sounds good?"}
+        title={
+          tab === "orders"
+            ? "Your orders"
+            : tab === "account"
+              ? "Your account"
+              : "What sounds good?"
+        }
       />
       <View className="flex-1">
         {tab === "restaurants" ? (
           <RestaurantList
             onOpen={(slug) => setView({ name: "restaurant", slug })}
           />
+        ) : tab === "orders" ? (
+          <OrderList onOpen={(id) => setView({ name: "order", id })} />
         ) : (
-          <OrderList
-            onOpen={(id) => setView({ name: "order", id, from: "orders" })}
-          />
+          <Account me={me} />
         )}
       </View>
-      {cart && count > 0 ? (
+      {cart && count > 0 && tab !== "account" ? (
         <View className="border-border border-t px-5 pt-3 pb-1">
           <Button
             label={`View cart · ${cart.restaurantName} · ${formatCents(subtotalCents)}`}
-            onPress={() => setView({ name: "checkout" })}
+            onPress={() => setView({ name: "cart" })}
           />
         </View>
       ) : null}

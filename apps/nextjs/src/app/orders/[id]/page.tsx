@@ -1,14 +1,14 @@
 "use client";
 
-import { use } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { cn } from "@opendash/ui";
 import { formatCents, VEHICLE_LABEL } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
-import { Card, Empty, Notice, timeOf } from "~/components/ui";
+import { Button, Card, Empty, Input, Notice, timeOf } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
 const STEPS = [
@@ -19,8 +19,110 @@ const STEPS = [
   { status: "delivered", label: "Delivered" },
 ] as const;
 
+/** Messages with the driver, open while they have the order. */
+function Chat({ orderId, driver }: { orderId: string; driver: string }) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const thread = useQuery(
+    trpc.chat.thread.queryOptions({ orderId }, { refetchInterval: 3000 }),
+  );
+  const [body, setBody] = useState("");
+  const send = useMutation(
+    trpc.chat.send.mutationOptions({
+      onSuccess: () => {
+        setBody("");
+        void queryClient.invalidateQueries({ queryKey: trpc.chat.pathKey() });
+      },
+    }),
+  );
+  const list = useRef<HTMLOListElement>(null);
+  const count = thread.data?.messages.length ?? 0;
+  useEffect(() => {
+    list.current?.scrollTo({ top: list.current.scrollHeight });
+  }, [count]);
+  const open = thread.data?.open ?? false;
+
+  return (
+    <Card>
+      <h2 className="text-lg font-bold">Messages with {driver}</h2>
+      <ol
+        ref={list}
+        className="mt-3 flex max-h-72 flex-col gap-2 overflow-y-auto"
+      >
+        {count === 0 ? (
+          <li className="text-muted-foreground text-sm">
+            No messages yet. Say where to leave the food, or ask where they are.
+          </li>
+        ) : (
+          thread.data?.messages.map((m) => (
+            <li
+              key={m.id}
+              className={cn(
+                "max-w-[80%] rounded-2xl px-3.5 py-2 text-sm",
+                m.mine
+                  ? "bg-primary text-primary-foreground self-end"
+                  : "bg-muted self-start",
+              )}
+            >
+              {m.body}
+              <span
+                className={cn(
+                  "block text-[11px]",
+                  m.mine
+                    ? "text-primary-foreground/75"
+                    : "text-muted-foreground",
+                )}
+              >
+                {timeOf(m.createdAt)}
+              </span>
+            </li>
+          ))
+        )}
+      </ol>
+      {open ? (
+        <form
+          className="mt-3 flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (body.trim()) send.mutate({ orderId, body: body.trim() });
+          }}
+        >
+          <Input
+            aria-label={`Message ${driver}`}
+            placeholder={`Message ${driver}`}
+            maxLength={500}
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+          />
+          <Button type="submit" disabled={send.isPending || !body.trim()}>
+            Send
+          </Button>
+        </form>
+      ) : (
+        <p className="text-muted-foreground mt-3 text-sm">
+          Messages close when the delivery ends.
+        </p>
+      )}
+      {send.error ? (
+        <p role="alert" className="text-destructive mt-2 text-sm">
+          {send.error.message}
+        </p>
+      ) : null}
+    </Card>
+  );
+}
+
 function OrderView({ id }: { id: string }) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: trpc.order.pathKey() });
+  const cancel = useMutation(
+    trpc.order.cancel.mutationOptions({ onSuccess: refresh }),
+  );
+  const keepWaiting = useMutation(
+    trpc.order.keepWaiting.mutationOptions({ onSuccess: refresh }),
+  );
   const q = useQuery(
     trpc.order.byId.queryOptions(
       { id },
@@ -51,6 +153,13 @@ function OrderView({ id }: { id: string }) {
   }
 
   const stopped = o.status === "rejected" || o.status === "cancelled";
+  const t = o.totals;
+  const driver = o.delivery?.courierFirstName ?? "your driver";
+  const hadChat = o.chat.open || o.chat.unread > 0;
+  const askCancel = () => {
+    if (window.confirm("Cancel this order? Nothing is charged to your card."))
+      cancel.mutate({ id: o.id });
+  };
   const reached = STEPS.findIndex((s) => s.status === o.status);
   const stopNote = [...o.events]
     .reverse()
@@ -68,7 +177,7 @@ function OrderView({ id }: { id: string }) {
     : o.status === "delivered"
       ? "Delivered. Enjoy!"
       : o.status === "picked_up"
-        ? `${o.delivery?.courierFirstName ?? "Your courier"} is on the way`
+        ? `${o.delivery?.courierFirstName ?? "Your driver"} is on the way`
         : o.status === "placed"
           ? `Waiting for ${o.restaurant.name} to accept`
           : `${o.restaurant.name} is preparing your order`;
@@ -88,11 +197,41 @@ function OrderView({ id }: { id: string }) {
           ) : null}
         </div>
 
+        {o.noDriverNotice && !stopped ? (
+          <Card className="border-warn-foreground/30 bg-warn">
+            <h2 className="text-warn-foreground text-lg font-bold">
+              We haven’t found a driver yet
+            </h2>
+            <p className="text-warn-foreground mt-1 text-sm">
+              Every driver nearby has been asked and we are still trying. You
+              can keep waiting, or cancel and pay nothing.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button
+                disabled={keepWaiting.isPending}
+                onClick={() => keepWaiting.mutate({ id: o.id })}
+              >
+                Keep waiting
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={cancel.isPending}
+                onClick={() => cancel.mutate({ id: o.id })}
+              >
+                Cancel and pay nothing
+              </Button>
+            </div>
+          </Card>
+        ) : null}
+        {cancel.error ? (
+          <Notice tone="red">{cancel.error.message}</Notice>
+        ) : null}
+
         {stopped ? (
           <Notice tone="red">
             {stopNote ? `Reason: ${stopNote}. ` : ""}
             {o.refunded
-              ? `Your payment of ${formatCents(o.totals.totalCents)} was refunded.`
+              ? `The hold of ${formatCents(t.holdCents)} on your card was released. You were not charged.`
               : ""}
           </Notice>
         ) : (
@@ -134,8 +273,8 @@ function OrderView({ id }: { id: string }) {
                         {done ? when(step.status) : ""}
                         {step.status === "accepted" && o.delivery
                           ? o.delivery.courierFirstName
-                            ? ` · ${o.delivery.courierFirstName} will deliver it${o.delivery.vehicle ? ` by ${VEHICLE_LABEL[o.delivery.vehicle].toLowerCase()}` : ""}`
-                            : " · Finding a courier"
+                            ? ` · ${o.delivery.courierFirstName}${o.delivery.vehicle ? `, by ${VEHICLE_LABEL[o.delivery.vehicle].toLowerCase()},` : ""} ${reached >= 3 ? "delivers it" : o.delivery.arrivedAt ? "is at the restaurant" : "will deliver it"}`
+                            : " · Finding a driver"
                           : ""}
                       </p>
                     </div>
@@ -145,6 +284,8 @@ function OrderView({ id }: { id: string }) {
             </ol>
           </Card>
         )}
+
+        {hadChat ? <Chat orderId={o.id} driver={driver} /> : null}
 
         <Card>
           <h2 className="text-lg font-bold">Delivering to</h2>
@@ -162,6 +303,18 @@ function OrderView({ id }: { id: string }) {
             </p>
           ) : null}
         </Card>
+
+        {o.canCancel && !o.noDriverNotice ? (
+          <div>
+            <Button
+              variant="danger"
+              disabled={cancel.isPending}
+              onClick={askCancel}
+            >
+              Cancel order
+            </Button>
+          </div>
+        ) : null}
       </div>
 
       <aside className="flex flex-col gap-6">
@@ -184,39 +337,76 @@ function OrderView({ id }: { id: string }) {
               </li>
             ))}
           </ul>
+          {o.note ? (
+            <p className="text-muted-foreground mt-3 text-sm">
+              Note for the kitchen: {o.note}
+            </p>
+          ) : null}
           <dl className="mt-4 flex flex-col gap-1 border-t pt-3 text-sm">
             {(
               [
-                ["Food", o.totals.subtotalCents],
-                ["Delivery", o.totals.deliveryFeeCents],
-                ["Service fee", o.totals.serviceFeeCents],
-                ["Tip", o.totals.tipCents],
-              ] as const
+                ["Food", t.subtotalCents],
+                t.settled
+                  ? [
+                      "Delivery, paid to your driver",
+                      t.deliveryFeeCents - t.deliveryRefundCents,
+                    ]
+                  : ["Delivery", t.deliveryFeeCents],
+                ["Tip", t.tipCents],
+                ...(t.serviceFeeCents > 0
+                  ? ([["OpenDash fee", t.serviceFeeCents]] as const)
+                  : []),
+                ["Card processing fee", t.processingFeeCents],
+              ] as [string, number][]
             ).map(([label, value]) => (
               <div key={label} className="flex justify-between">
                 <dt className="text-muted-foreground">{label}</dt>
                 <dd className="tabular-nums">{formatCents(value)}</dd>
               </div>
             ))}
-            <div className="flex justify-between pt-1 text-base font-bold">
-              <dt>Total</dt>
+            <div className="mt-1 flex justify-between border-t pt-2 text-base font-bold">
+              <dt>
+                {t.settled
+                  ? "Charged to your card"
+                  : stopped
+                    ? "Total"
+                    : "Held on your card"}
+              </dt>
               <dd className="tabular-nums">
-                {formatCents(o.totals.totalCents)}
+                {formatCents(t.settled ? t.totalCents : t.holdCents)}
               </dd>
             </div>
           </dl>
+          {t.settled && t.holdCents > t.totalCents ? (
+            <p className="text-muted-foreground mt-2 text-xs">
+              {formatCents(t.holdCents)} was held at checkout, so{" "}
+              {formatCents(t.holdCents - t.totalCents)} was never charged. The
+              delivery price was {formatCents(t.deliveryFeeCents)} and your
+              driver earned{" "}
+              {formatCents(t.deliveryFeeCents - t.deliveryRefundCents)}.
+            </p>
+          ) : !t.settled && !stopped ? (
+            <p className="text-muted-foreground mt-2 text-xs">
+              You are charged when the food arrives, and never more than this.
+              About {formatCents(t.deliveryRefundCents)} of the delivery price
+              should come off.
+            </p>
+          ) : null}
         </Card>
 
-        {o.ledger ? (
+        {o.ledger && t.settled ? (
           <Card className="bg-accent border-transparent">
-            <h2 className="text-lg font-bold">Where your money goes</h2>
+            <h2 className="text-lg font-bold">Where your money went</h2>
             <dl className="mt-3 flex flex-col gap-2 text-sm">
               {(
                 [
                   [o.restaurant.name, o.ledger.restaurantCents],
-                  ["Your courier (fee and tip)", o.ledger.courierCents],
-                  [o.coopName, o.ledger.coopCents],
-                  ["Card processing", o.ledger.processorCents],
+                  [
+                    `${o.delivery?.courierFirstName ?? "Your driver"}, pay and tip`,
+                    o.ledger.courierCents,
+                  ],
+                  ["Card company", o.ledger.processorCents],
+                  ["OpenDash", o.ledger.coopCents],
                 ] as const
               ).map(([label, value]) => (
                 <div key={label} className="flex justify-between gap-3">

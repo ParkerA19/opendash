@@ -1,0 +1,173 @@
+"use client";
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import type { RouterOutputs } from "@opendash/api";
+import { formatCents } from "@opendash/validators";
+
+import { AdminTabs } from "~/components/admin-tabs";
+import { Gate, Page } from "~/components/header";
+import { Button, Card, Empty, Notice } from "~/components/ui";
+import { useTRPC } from "~/trpc/react";
+
+type Money = RouterOutputs["admin"]["money"];
+
+function Owed({
+  title,
+  empty,
+  rows,
+}: {
+  title: string;
+  empty: string;
+  rows: Money["restaurants"];
+}) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const paid = useMutation(
+    trpc.admin.markPaidOut.mutationOptions({
+      onSuccess: () =>
+        queryClient.invalidateQueries({ queryKey: trpc.admin.pathKey() }),
+    }),
+  );
+  return (
+    <section>
+      <h2 className="text-xl font-bold">{title}</h2>
+      <div className="mt-3">
+        {rows.length === 0 ? (
+          <Empty title={empty} />
+        ) : (
+          <div className="overflow-x-auto rounded-xl border">
+            <table className="w-full text-sm">
+              <thead className="text-muted-foreground text-left">
+                <tr className="border-b">
+                  <th className="px-4 py-2 font-medium">Name</th>
+                  <th className="px-4 py-2 text-right font-medium">Owed</th>
+                  <th className="px-4 py-2 text-right font-medium">Paid out</th>
+                  <th className="px-4 py-2" />
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {rows.map((r) => (
+                  <tr key={r.id}>
+                    <td className="px-4 py-3 font-semibold">{r.name}</td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      {formatCents(r.owedCents)}
+                    </td>
+                    <td className="text-muted-foreground px-4 py-3 text-right tabular-nums">
+                      {formatCents(r.paidCents)}
+                    </td>
+                    <td className="px-4 py-2 text-right">
+                      {r.owedCents > 0 ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={paid.isPending}
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `Record that ${formatCents(r.owedCents)} was paid to ${r.name}? This only updates the record. It does not move money.`,
+                              )
+                            )
+                              paid.mutate({ type: r.type, id: r.id });
+                          }}
+                        >
+                          Mark paid
+                        </Button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+      {paid.error ? (
+        <div className="mt-3">
+          <Notice tone="red">{paid.error.message}</Notice>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function MoneyView() {
+  const trpc = useTRPC();
+  const q = useQuery(trpc.admin.money.queryOptions());
+  const m = q.data;
+  if (!m) {
+    return (
+      <p className="text-muted-foreground text-sm">
+        {q.error ? "Money could not be loaded." : "Loading…"}
+      </p>
+    );
+  }
+  const share = (cents: number) =>
+    m.chargedCents > 0 ? `${Math.round((cents / m.chargedCents) * 100)}%` : "";
+  const split = [
+    ["Restaurants", m.restaurantCents],
+    ["Drivers, pay and tips", m.courierCents],
+    ["Card company", m.processorCents],
+    ["Operator", m.operatorCents],
+  ] as const;
+
+  return (
+    <div className="flex flex-col gap-8">
+      <section>
+        <h2 className="text-xl font-bold">Last 30 days</h2>
+        <p className="text-muted-foreground mt-1 text-sm">
+          {m.orders} delivered {m.orders === 1 ? "order" : "orders"}. Customers
+          were charged {formatCents(m.chargedCents)}, and{" "}
+          {formatCents(m.notChargedCents)} of quoted delivery prices was never
+          charged because drivers earned less than the quote.
+        </p>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {split.map(([label, cents]) => (
+            <Card key={label}>
+              <p className="text-muted-foreground text-sm">{label}</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums">
+                {formatCents(cents)}
+              </p>
+              <p className="text-muted-foreground text-xs">{share(cents)}</p>
+            </Card>
+          ))}
+        </div>
+        {m.operatorCents < 0 ? (
+          <div className="mt-4">
+            <Notice tone="amber">
+              The operator is {formatCents(-m.operatorCents)} out of pocket.
+              That happens when a driver’s hourly minimum came to more than the
+              delivery price the customer was quoted.
+            </Notice>
+          </div>
+        ) : null}
+      </section>
+      <Notice tone="amber">
+        Test payments are on, so no money has moved. “Mark paid” records a
+        payout you made yourself.
+      </Notice>
+      <Owed
+        title="Restaurants"
+        empty="Nothing owed to restaurants yet"
+        rows={m.restaurants}
+      />
+      <Owed
+        title="Drivers"
+        empty="Nothing owed to drivers yet"
+        rows={m.couriers}
+      />
+    </div>
+  );
+}
+
+export default function AdminMoneyPage() {
+  return (
+    <Page>
+      <Gate need="admin">
+        <h1 className="mb-4 text-3xl font-bold">Operator</h1>
+        <AdminTabs />
+        <MoneyView />
+      </Gate>
+    </Page>
+  );
+}

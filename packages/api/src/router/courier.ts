@@ -2,34 +2,31 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { and, asc, eq, gte, inArray } from "@opendash/db";
-import { courierProfile, delivery } from "@opendash/db/schema";
+import { and, asc, eq, gte, isNull, lte, or } from "@opendash/db";
+import {
+  coop,
+  courierProfile,
+  delivery,
+  deliveryOffer,
+  MAPS_APPS,
+  message,
+  VEHICLES,
+} from "@opendash/db/schema";
 
 import type { DbOrTx } from "../lib/db";
 import { requireCourier } from "../lib/access";
-import { assignCourierLedger, moveDelivery, moveOrder } from "../lib/flow";
+import {
+  assignCourierLedger,
+  moveDelivery,
+  moveOrder,
+  settleOrder,
+} from "../lib/flow";
+import {
+  activeDelivery,
+  advanceMatching,
+  claimDelivery,
+} from "../lib/matching";
 import { roleProcedure } from "../trpc";
-
-function miles(
-  a: { lat: number | null; lng: number | null },
-  b: { lat: number | null; lng: number | null },
-): number | null {
-  if (a.lat == null || a.lng == null || b.lat == null || b.lng == null) {
-    return null;
-  }
-  const rad = (d: number) => (d * Math.PI) / 180;
-  const dLat = rad(b.lat - a.lat);
-  const dLng = rad(b.lng - a.lng);
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
-  return Math.round(3958.8 * 2 * Math.asin(Math.sqrt(h)) * 10) / 10;
-}
-
-/** A street without its house number, for showing before a courier claims. */
-function streetOnly(line1: string) {
-  return line1.replace(/^\s*\d+[A-Za-z]?\s+/, "");
-}
 
 async function setCourierState(
   db: DbOrTx,
@@ -42,39 +39,91 @@ async function setCourierState(
     .where(eq(courierProfile.userId, userId));
 }
 
-function activeDelivery(db: DbOrTx, courierId: string) {
-  return db.query.delivery.findFirst({
-    where: and(
-      eq(delivery.courierId, courierId),
-      inArray(delivery.status, ["claimed", "picked_up"]),
-    ),
-    with: { order: { with: { items: { with: { options: true } } } } },
-  });
+type Job = typeof delivery.$inferSelect & {
+  order?: { status: string; estimatedReadyAt: Date | null } | null;
+};
+
+/**
+ * Everything a driver is shown before deciding: pay, tip, both addresses,
+ * the distance and the time. New York City requires all of it up front.
+ */
+function describeJob(d: Job) {
+  return {
+    id: d.id,
+    pickupName: d.pickupName,
+    pickupLine1: d.pickupLine1,
+    pickupCity: d.pickupCity,
+    dropoffLine1: d.dropoffLine1,
+    dropoffLine2: d.dropoffLine2,
+    dropoffCity: d.dropoffCity,
+    miles: d.tripMiles,
+    minutes: d.tripMinutes,
+    basePayCents: d.basePayCents,
+    tipCents: d.tipCents,
+    payCents: d.courierPayCents,
+    orderStatus: d.order?.status ?? null,
+    estimatedReadyAt: d.order?.estimatedReadyAt ?? null,
+    createdAt: d.createdAt,
+  };
+}
+
+function totals(rows: (typeof delivery.$inferSelect)[], since: Date) {
+  const mine = rows.filter((d) => (d.deliveredAt ?? d.createdAt) >= since);
+  return {
+    payCents: mine.reduce((s, d) => s + d.basePayCents, 0),
+    tipCents: mine.reduce((s, d) => s + d.tipCents, 0),
+    deliveries: mine.length,
+  };
+}
+
+function startOfDay(daysAgo = 0) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - daysAgo);
+  return d;
 }
 
 export const courierRouter = {
-  /** The courier's home screen: their state, today's pay, open and active jobs. */
+  /** The driver's home screen: their state, today's pay, an offer and open jobs. */
   home: roleProcedure.query(async ({ ctx }) => {
     const me = ctx.session.user.id;
     const courier = requireCourier(ctx.roles);
+    const now = new Date();
+    if (courier.state !== "offline") {
+      await ctx.db
+        .update(courierProfile)
+        .set({ lastSeenAt: now })
+        .where(eq(courierProfile.userId, me));
+      await advanceMatching(ctx.db, courier.coopId);
+    }
 
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const [doneToday, active, open] = await Promise.all([
+    const [doneToday, active, offer, open] = await Promise.all([
       ctx.db.query.delivery.findMany({
         where: and(
           eq(delivery.courierId, me),
           eq(delivery.status, "delivered"),
-          gte(delivery.deliveredAt, startOfDay),
+          gte(delivery.deliveredAt, startOfDay()),
         ),
       }),
       activeDelivery(ctx.db, me),
+      courier.state === "available"
+        ? ctx.db.query.deliveryOffer.findFirst({
+            where: and(
+              eq(deliveryOffer.courierId, me),
+              eq(deliveryOffer.status, "pending"),
+              gte(deliveryOffer.expiresAt, now),
+            ),
+            with: { delivery: { with: { order: true } } },
+          })
+        : Promise.resolve(undefined),
       courier.state === "offline"
         ? Promise.resolve([])
         : ctx.db.query.delivery.findMany({
             where: and(
               eq(delivery.coopId, courier.coopId),
               eq(delivery.status, "open"),
+              or(isNull(delivery.matchFrom), lte(delivery.matchFrom, now)),
+              lte(delivery.openToAllAt, now),
             ),
             orderBy: asc(delivery.createdAt),
             with: { order: true },
@@ -87,24 +136,23 @@ export const courierRouter = {
       coopName: courier.coopName,
       today: {
         earnedCents: doneToday.reduce((s, d) => s + d.courierPayCents, 0),
+        payCents: doneToday.reduce((s, d) => s + d.basePayCents, 0),
+        tipCents: doneToday.reduce((s, d) => s + d.tipCents, 0),
         deliveries: doneToday.length,
       },
       activeDeliveryId: active?.id ?? null,
-      open: open.map((d) => ({
-        id: d.id,
-        pickupName: d.pickupName,
-        dropoffStreet: streetOnly(d.dropoffLine1),
-        miles: miles(
-          { lat: d.pickupLat, lng: d.pickupLng },
-          { lat: d.dropoffLat, lng: d.dropoffLng },
-        ),
-        payCents: d.courierPayCents,
-        feeCents: d.order?.deliveryFeeCents ?? d.courierPayCents,
-        tipCents: d.order?.tipCents ?? 0,
-        orderStatus: d.order?.status ?? null,
-        estimatedReadyAt: d.order?.estimatedReadyAt ?? null,
-        createdAt: d.createdAt,
-      })),
+      offer:
+        offer?.delivery.status === "open"
+          ? {
+              offerId: offer.id,
+              expiresAt: offer.expiresAt,
+              offeredAt: offer.createdAt,
+              ...describeJob(offer.delivery),
+            }
+          : null,
+      open: open
+        .filter((d) => d.id !== offer?.deliveryId)
+        .map((d) => describeJob(d)),
     };
   }),
 
@@ -125,21 +173,73 @@ export const courierRouter = {
         me,
         input.online ? (active ? "busy" : "available") : "offline",
       );
+      if (!input.online) {
+        // Pass any offer they were holding straight to the next driver.
+        await ctx.db
+          .update(deliveryOffer)
+          .set({ status: "declined", respondedAt: new Date() })
+          .where(
+            and(
+              eq(deliveryOffer.courierId, me),
+              eq(deliveryOffer.status, "pending"),
+            ),
+          );
+      }
       return { ok: true };
     }),
 
-  /** The delivery this courier is on, with what they need at each stop. */
+  /** Where the driver is, sent by the app while they are online. */
+  setLocation: roleProcedure
+    .input(
+      z.object({
+        lat: z.number().min(-90).max(90),
+        lng: z.number().min(-180).max(180),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireCourier(ctx.roles);
+      await ctx.db
+        .update(courierProfile)
+        .set({ lastLat: input.lat, lastLng: input.lng, lastSeenAt: new Date() })
+        .where(eq(courierProfile.userId, ctx.session.user.id));
+      return { ok: true };
+    }),
+
+  /** The delivery this driver is on, with what they need at each stop. */
   active: roleProcedure.query(async ({ ctx }) => {
     requireCourier(ctx.roles);
-    const d = await activeDelivery(ctx.db, ctx.session.user.id);
+    const me = ctx.session.user.id;
+    const [d, profile] = await Promise.all([
+      activeDelivery(ctx.db, me),
+      ctx.db.query.courierProfile.findFirst({
+        where: eq(courierProfile.userId, me),
+      }),
+    ]);
     if (!d) return null;
+    const unread = d.orderId
+      ? await ctx.db.$count(
+          message,
+          and(
+            eq(message.orderId, d.orderId),
+            eq(message.senderRole, "customer"),
+            isNull(message.readAt),
+          ),
+        )
+      : 0;
     return {
       id: d.id,
       status: d.status,
+      orderId: d.orderId,
       orderNumber: d.order?.number ?? null,
       orderStatus: d.order?.status ?? null,
       estimatedReadyAt: d.order?.estimatedReadyAt ?? null,
       payCents: d.courierPayCents,
+      basePayCents: d.basePayCents,
+      tipCents: d.tipCents,
+      miles: d.tripMiles,
+      minutes: d.tripMinutes,
+      mapsApp: profile?.mapsApp ?? "apple",
+      unread,
       pickup: {
         name: d.pickupName,
         phone: d.pickupPhone,
@@ -154,6 +254,7 @@ export const courierRouter = {
         city: d.dropoffCity,
         notes: d.dropoffNotes,
       },
+      arrivedAt: d.arrivedAt,
       pickedUpAt: d.pickedUpAt,
       items: (d.order?.items ?? []).map((i) => ({
         id: i.id,
@@ -164,7 +265,53 @@ export const courierRouter = {
     };
   }),
 
-  /** First courier to press wins. One delivery at a time. */
+  /** Answers an offer. Declining carries no penalty. */
+  respondToOffer: roleProcedure
+    .input(z.object({ offerId: z.uuid(), accept: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      const courier = requireCourier(ctx.roles);
+      const me = ctx.session.user.id;
+      await ctx.db.transaction(async (tx) => {
+        const offer = await tx.query.deliveryOffer.findFirst({
+          where: and(
+            eq(deliveryOffer.id, input.offerId),
+            eq(deliveryOffer.courierId, me),
+          ),
+        });
+        if (!offer) throw new TRPCError({ code: "NOT_FOUND" });
+        if (!input.accept) {
+          await tx
+            .update(deliveryOffer)
+            .set({ status: "declined", respondedAt: new Date() })
+            .where(
+              and(
+                eq(deliveryOffer.id, offer.id),
+                eq(deliveryOffer.status, "pending"),
+              ),
+            );
+          return;
+        }
+        if (offer.status !== "pending" || offer.expiresAt < new Date()) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "This offer ran out of time.",
+          });
+        }
+        await claimDelivery(tx, {
+          deliveryId: offer.deliveryId,
+          courierId: me,
+          actorId: me,
+        });
+        await tx
+          .update(deliveryOffer)
+          .set({ status: "accepted" })
+          .where(eq(deliveryOffer.id, offer.id));
+      });
+      if (!input.accept) await advanceMatching(ctx.db, courier.coopId);
+      return { ok: true };
+    }),
+
+  /** Takes a delivery from the open list. First driver to press wins. */
   claim: roleProcedure
     .input(z.object({ deliveryId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
@@ -173,16 +320,10 @@ export const courierRouter = {
       if (courier.state === "offline") {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
-          message: "Go online to claim deliveries.",
+          message: "Go online to take deliveries.",
         });
       }
       await ctx.db.transaction(async (tx) => {
-        if (await activeDelivery(tx, me)) {
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message: "Finish your current delivery first.",
-          });
-        }
         const job = await tx.query.delivery.findFirst({
           where: and(
             eq(delivery.id, input.deliveryId),
@@ -193,23 +334,25 @@ export const courierRouter = {
         if (job.status !== "open") {
           throw new TRPCError({
             code: "CONFLICT",
-            message: "Another courier already claimed this delivery.",
+            message: "Another driver already took this delivery.",
           });
         }
-        await moveDelivery(tx, {
+        if (job.openToAllAt == null || job.openToAllAt > new Date()) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "This delivery is being offered to another driver first.",
+          });
+        }
+        await claimDelivery(tx, {
           deliveryId: job.id,
-          to: "claimed",
-          from: ["open"],
+          courierId: me,
           actorId: me,
-          set: { courierId: me, claimedAt: new Date() },
         });
-        if (job.orderId) await assignCourierLedger(tx, job.orderId, me);
-        await setCourierState(tx, me, "busy");
       });
       return { ok: true };
     }),
 
-  /** Hands a delivery back to the open list. Only possible before pickup. */
+  /** Hands a delivery back so another driver can be found. Only before pickup. */
   release: roleProcedure
     .input(
       z.object({
@@ -221,14 +364,22 @@ export const courierRouter = {
       requireCourier(ctx.roles);
       const me = ctx.session.user.id;
       await ctx.db.transaction(async (tx) => {
+        const now = new Date();
         const job = await moveDelivery(tx, {
           deliveryId: input.deliveryId,
           to: "open",
           from: ["claimed"],
           courierId: me,
           actorId: me,
-          note: input.reason ?? "Courier handed it back",
-          set: { courierId: null, claimedAt: null },
+          note: input.reason ?? "Driver handed it back",
+          // Food is already on the way, so everyone can see it at once.
+          set: {
+            courierId: null,
+            claimedAt: null,
+            arrivedAt: null,
+            matchFrom: now,
+            openToAllAt: now,
+          },
         });
         if (job.orderId) await assignCourierLedger(tx, job.orderId, null);
         await setCourierState(tx, me, "available");
@@ -236,8 +387,32 @@ export const courierRouter = {
       return { ok: true };
     }),
 
-  markPickedUp: roleProcedure
+  /** The driver is at the restaurant. The kitchen sees this. */
+  markArrived: roleProcedure
     .input(z.object({ deliveryId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      requireCourier(ctx.roles);
+      await ctx.db
+        .update(delivery)
+        .set({ arrivedAt: new Date() })
+        .where(
+          and(
+            eq(delivery.id, input.deliveryId),
+            eq(delivery.courierId, ctx.session.user.id),
+            eq(delivery.status, "claimed"),
+          ),
+        );
+      return { ok: true };
+    }),
+
+  /** Confirms pickup. The order number on the bag has to match. */
+  markPickedUp: roleProcedure
+    .input(
+      z.object({
+        deliveryId: z.uuid(),
+        orderNumber: z.number().int().optional(),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
       requireCourier(ctx.roles);
       const me = ctx.session.user.id;
@@ -252,13 +427,21 @@ export const courierRouter = {
             message: "The restaurant has not accepted this order yet.",
           });
         }
+        if (current?.order && input.orderNumber !== current.order.number) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              "That number doesn't match this order. Check the bag and try again.",
+          });
+        }
+        const now = new Date();
         const job = await moveDelivery(tx, {
           deliveryId: input.deliveryId,
           to: "picked_up",
           from: ["claimed"],
           courierId: me,
           actorId: me,
-          set: { pickedUpAt: new Date() },
+          set: { pickedUpAt: now, arrivedAt: current?.arrivedAt ?? now },
         });
         if (job.orderId) {
           await moveOrder(tx, {
@@ -291,30 +474,103 @@ export const courierRouter = {
             to: "delivered",
             actorId: me,
           });
+          await settleOrder(tx, job.orderId);
         }
         await setCourierState(tx, me, "available");
       });
       return { ok: true };
     }),
 
-  /** Past deliveries, newest first, for the Earnings tab. */
-  history: roleProcedure.query(async ({ ctx }) => {
+  /** Pay and tips for today, this week and this month, and past trips. */
+  earnings: roleProcedure.query(async ({ ctx }) => {
     requireCourier(ctx.roles);
     const rows = await ctx.db.query.delivery.findMany({
       where: and(
         eq(delivery.courierId, ctx.session.user.id),
         eq(delivery.status, "delivered"),
+        gte(delivery.deliveredAt, startOfDay(30)),
       ),
       orderBy: (d, { desc }) => desc(d.deliveredAt),
-      limit: 50,
       with: { order: true },
     });
-    return rows.map((d) => ({
-      id: d.id,
-      pickupName: d.pickupName,
-      deliveredAt: d.deliveredAt,
-      payCents: d.courierPayCents,
-      orderNumber: d.order?.number ?? null,
-    }));
+    // One line per day: the daily pay statement.
+    const days = new Map<
+      string,
+      { day: Date; payCents: number; tipCents: number; deliveries: number }
+    >();
+    for (const d of rows) {
+      const day = new Date(d.deliveredAt ?? d.createdAt);
+      day.setHours(0, 0, 0, 0);
+      const key = day.toISOString();
+      const entry = days.get(key) ?? {
+        day,
+        payCents: 0,
+        tipCents: 0,
+        deliveries: 0,
+      };
+      entry.payCents += d.basePayCents;
+      entry.tipCents += d.tipCents;
+      entry.deliveries += 1;
+      days.set(key, entry);
+    }
+    return {
+      today: totals(rows, startOfDay()),
+      week: totals(rows, startOfDay(6)),
+      month: totals(rows, startOfDay(29)),
+      days: [...days.values()],
+      trips: rows.slice(0, 50).map((d) => ({
+        id: d.id,
+        pickupName: d.pickupName,
+        deliveredAt: d.deliveredAt,
+        payCents: d.courierPayCents,
+        basePayCents: d.basePayCents,
+        tipCents: d.tipCents,
+        miles: d.tripMiles,
+        orderNumber: d.order?.number ?? null,
+      })),
+    };
   }),
+
+  /** The driver's own settings. */
+  profile: roleProcedure.query(async ({ ctx }) => {
+    const courier = requireCourier(ctx.roles);
+    const [p, c] = await Promise.all([
+      ctx.db.query.courierProfile.findFirst({
+        where: eq(courierProfile.userId, ctx.session.user.id),
+      }),
+      ctx.db.query.coop.findFirst({ where: eq(coop.id, courier.coopId) }),
+    ]);
+    if (!p || !c) throw new TRPCError({ code: "NOT_FOUND" });
+    return {
+      vehicle: p.vehicle,
+      maxTripMiles: p.maxTripMiles,
+      avoidBridgesTunnels: p.avoidBridgesTunnels,
+      mapsApp: p.mapsApp,
+      operatorName: c.name,
+      rates: {
+        payPerMinuteCents: c.payPerMinuteCents,
+        payHandlingMinutes: c.payHandlingMinutes,
+        payPerMileCents: c.payPerMileCents,
+        minHourlyCents: c.minHourlyCents,
+      },
+    };
+  }),
+
+  updateProfile: roleProcedure
+    .input(
+      z.object({
+        vehicle: z.enum(VEHICLES),
+        maxTripMiles: z.number().min(0.5).max(50).nullable(),
+        avoidBridgesTunnels: z.boolean(),
+        mapsApp: z.enum(MAPS_APPS),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireCourier(ctx.roles);
+      await ctx.db
+        .update(courierProfile)
+        .set(input)
+        .where(eq(courierProfile.userId, ctx.session.user.id));
+      return { ok: true };
+    }),
 } satisfies TRPCRouterRecord;

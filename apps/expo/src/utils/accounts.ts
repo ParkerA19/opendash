@@ -26,7 +26,7 @@ interface State {
 
 export const KIND_LABEL: Record<AccountKind, string> = {
   customer: "Customer",
-  courier: "Courier",
+  courier: "Driver",
   restaurant: "Restaurant",
 };
 

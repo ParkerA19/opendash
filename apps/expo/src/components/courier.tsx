@@ -1,6 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  ActivityIndicator,
   Alert,
   Linking,
   RefreshControl,
@@ -11,17 +10,38 @@ import {
 } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
-import { formatCents } from "@opendash/validators";
+import { formatCents, VEHICLE_LABEL } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, trpc } from "~/utils/api";
+import { AccountEnd, ProfileCard } from "./account";
+import { ChatScreen } from "./chat";
 import { Header, Tabs } from "./header";
-import { Body, Button, Card, Chip, colors, Muted, Screen, timeOf } from "./ui";
+import {
+  Body,
+  Button,
+  Card,
+  Chip,
+  Choices,
+  colors,
+  dayOf,
+  Field,
+  Muted,
+  Notice,
+  Row,
+  Screen,
+  scrollContent,
+  Sheet,
+  Spinner,
+  timeOf,
+} from "./ui";
 
+type Me = NonNullable<RouterOutputs["me"]["get"]>;
 type Home = RouterOutputs["courier"]["home"];
+type Job = Home["open"][number];
+type Offer = NonNullable<Home["offer"]>;
 type Active = NonNullable<RouterOutputs["courier"]["active"]>;
-
-const scrollContent = { gap: 16, paddingHorizontal: 20, paddingBottom: 32 };
+type Profile = RouterOutputs["courier"]["profile"];
 
 function refreshCourier() {
   return queryClient.invalidateQueries({ queryKey: trpc.courier.pathKey() });
@@ -35,64 +55,156 @@ const mutationDefaults = {
   },
 };
 
-function openMaps(address: string) {
+function openMaps(address: string, app: "apple" | "google") {
+  const to = encodeURIComponent(address);
   void Linking.openURL(
-    `http://maps.apple.com/?daddr=${encodeURIComponent(address)}`,
+    app === "google"
+      ? `https://www.google.com/maps/dir/?api=1&destination=${to}`
+      : `http://maps.apple.com/?daddr=${to}`,
   );
 }
 
 // ------------------------------------------------------------ Deliveries
 
-function OpenDelivery({
-  job,
-  canClaim,
-}: {
-  job: Home["open"][number];
-  canClaim: boolean;
-}) {
+/**
+ * Everything a driver needs to decide: pay, tip, both addresses, distance
+ * and time. Shown on an offer and on each open delivery.
+ */
+function JobFacts({ job }: { job: Job }) {
+  return (
+    <View className="gap-3">
+      <View className="flex-row items-end justify-between gap-3">
+        <View>
+          <Text className="text-foreground text-3xl font-bold">
+            {formatCents(job.payCents)}
+          </Text>
+          <Muted>
+            {formatCents(job.basePayCents)} pay + {formatCents(job.tipCents)}{" "}
+            tip
+          </Muted>
+        </View>
+        <View className="items-end">
+          <Text className="text-foreground text-lg font-bold">
+            {job.miles ?? "?"} mi
+          </Text>
+          <Muted>about {job.minutes ?? "?"} min trip</Muted>
+        </View>
+      </View>
+      <View className="gap-0.5">
+        <Muted className="font-semibold uppercase">Pick up</Muted>
+        <Body className="font-semibold">{job.pickupName}</Body>
+        <Body>
+          {job.pickupLine1}, {job.pickupCity}
+        </Body>
+        <Muted>
+          {job.orderStatus === "ready"
+            ? "Ready now"
+            : job.estimatedReadyAt
+              ? `Ready around ${timeOf(job.estimatedReadyAt)}`
+              : "Being prepared"}
+        </Muted>
+      </View>
+      <View className="gap-0.5">
+        <Muted className="font-semibold uppercase">Drop off</Muted>
+        <Body>
+          {[job.dropoffLine1, job.dropoffLine2, job.dropoffCity]
+            .filter(Boolean)
+            .join(", ")}
+        </Body>
+      </View>
+    </View>
+  );
+}
+
+/** One delivery offered to this driver alone, with a countdown. */
+function OfferCard({ offer }: { offer: Offer }) {
+  const respond = useMutation(
+    trpc.courier.respondToOffer.mutationOptions(mutationDefaults),
+  );
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, []);
+  const total = offer.expiresAt.getTime() - offer.offeredAt.getTime();
+  const left = Math.max(0, offer.expiresAt.getTime() - now);
+  const seconds = Math.ceil(left / 1000);
+  useEffect(() => {
+    if (left === 0) void refreshCourier();
+  }, [left]);
+
+  return (
+    <View
+      style={{
+        borderWidth: 2,
+        borderColor: colors.green,
+        borderRadius: 20,
+        padding: 16,
+        gap: 14,
+      }}
+    >
+      <View className="flex-row items-center justify-between">
+        <Chip tone="green">Offered to you</Chip>
+        <Text
+          accessibilityLabel={`${seconds} seconds left`}
+          className="text-foreground text-base font-bold"
+        >
+          {seconds}s
+        </Text>
+      </View>
+      <View
+        style={{
+          height: 6,
+          borderRadius: 3,
+          backgroundColor: colors.line,
+          overflow: "hidden",
+        }}
+      >
+        <View
+          style={{
+            height: 6,
+            width: `${total > 0 ? (left / total) * 100 : 0}%`,
+            backgroundColor: colors.green,
+          }}
+        />
+      </View>
+      <JobFacts job={offer} />
+      <Button
+        label="Accept"
+        busy={respond.isPending && respond.variables.accept}
+        disabled={respond.isPending || left === 0}
+        onPress={() => respond.mutate({ offerId: offer.offerId, accept: true })}
+      />
+      <Button
+        label="Decline"
+        variant="ghost"
+        disabled={respond.isPending}
+        onPress={() =>
+          respond.mutate({ offerId: offer.offerId, accept: false })
+        }
+      />
+      <Muted className="text-center">Declining never counts against you.</Muted>
+    </View>
+  );
+}
+
+function OpenDelivery({ job }: { job: Job }) {
   const claim = useMutation(
     trpc.courier.claim.mutationOptions(mutationDefaults),
   );
   return (
     <Card className="gap-3">
-      <View className="flex-row items-start justify-between gap-3">
-        <View className="flex-1 gap-1">
-          <Text className="text-foreground text-lg font-bold">
-            {job.pickupName}
-          </Text>
-          <Muted>
-            To {job.dropoffStreet}
-            {job.miles != null ? ` · ${job.miles} mi` : ""}
-          </Muted>
-        </View>
-        <View className="items-end">
-          <Text className="text-foreground text-2xl font-bold">
-            {formatCents(job.payCents)}
-          </Text>
-          <Muted className="text-xs">
-            {formatCents(job.feeCents)} fee
-            {job.tipCents > 0 ? ` + ${formatCents(job.tipCents)} tip` : ""}
-          </Muted>
-        </View>
-      </View>
-      <Chip tone={job.orderStatus === "ready" ? "green" : "amber"}>
-        {job.orderStatus === "ready"
-          ? "Ready for pickup now"
-          : job.estimatedReadyAt
-            ? `Ready around ${timeOf(job.estimatedReadyAt)}`
-            : "Being prepared"}
-      </Chip>
+      <JobFacts job={job} />
       <Button
-        label="Claim delivery"
+        label="Take this delivery"
         busy={claim.isPending}
-        disabled={!canClaim}
         onPress={() => claim.mutate({ deliveryId: job.id })}
       />
     </Card>
   );
 }
 
-function Deliveries({ home, refetching }: { home: Home; refetching: boolean }) {
+function Deliveries({ home }: { home: Home }) {
   const setOnline = useMutation(
     trpc.courier.setOnline.mutationOptions(mutationDefaults),
   );
@@ -103,7 +215,7 @@ function Deliveries({ home, refetching }: { home: Home; refetching: boolean }) {
       contentContainerStyle={scrollContent}
       refreshControl={
         <RefreshControl
-          refreshing={refetching}
+          refreshing={false}
           onRefresh={() => void refreshCourier()}
           tintColor={colors.green}
         />
@@ -116,8 +228,8 @@ function Deliveries({ home, refetching }: { home: Home; refetching: boolean }) {
           </Text>
           <Muted>
             {online
-              ? "New deliveries show up below."
-              : "Go online to see and claim deliveries."}
+              ? "Deliveries are offered to you one at a time."
+              : "Go online to be offered deliveries."}
           </Muted>
         </View>
         <Switch
@@ -128,6 +240,8 @@ function Deliveries({ home, refetching }: { home: Home; refetching: boolean }) {
           trackColor={{ true: colors.green, false: colors.line }}
         />
       </Card>
+
+      {home.offer ? <OfferCard offer={home.offer} /> : null}
 
       <View className="bg-accent flex-row rounded-2xl p-4">
         <View className="flex-1">
@@ -144,9 +258,6 @@ function Deliveries({ home, refetching }: { home: Home; refetching: boolean }) {
         </View>
       </View>
 
-      <Text className="text-foreground mt-2 text-xl font-bold">
-        Open deliveries
-      </Text>
       {!online ? (
         <Card className="items-center border-dashed py-8">
           <Muted className="text-center text-base">
@@ -154,14 +265,29 @@ function Deliveries({ home, refetching }: { home: Home; refetching: boolean }) {
           </Muted>
         </Card>
       ) : home.open.length === 0 ? (
-        <Card className="items-center border-dashed py-8">
-          <Body className="font-semibold">Nothing to deliver right now</Body>
-          <Muted className="mt-1 text-center">
-            This list updates on its own when a restaurant accepts an order.
-          </Muted>
-        </Card>
+        home.offer ? null : (
+          <Card className="items-center border-dashed py-8">
+            <Body className="font-semibold">Waiting for an offer</Body>
+            <Muted className="mt-1 text-center">
+              The closest driver is asked first. An offer appears here with a
+              timer when it is your turn.
+            </Muted>
+          </Card>
+        )
       ) : (
-        home.open.map((job) => <OpenDelivery key={job.id} job={job} canClaim />)
+        <>
+          <View className="mt-2 gap-0.5">
+            <Text className="text-foreground text-xl font-bold">
+              Still needs a driver
+            </Text>
+            <Muted>
+              Open to every driver nearby. First to take it gets it.
+            </Muted>
+          </View>
+          {home.open.map((job) => (
+            <OpenDelivery key={job.id} job={job} />
+          ))}
+        </>
       )}
     </ScrollView>
   );
@@ -175,12 +301,14 @@ function Stop({
   address,
   phone,
   note,
+  mapsApp,
 }: {
   label: string;
   name: string;
   address: string;
   phone: string | null;
   note?: string | null;
+  mapsApp: "apple" | "google";
 }) {
   return (
     <Card className="gap-3">
@@ -189,17 +317,13 @@ function Stop({
         <Text className="text-foreground text-xl font-bold">{name}</Text>
         <Body>{address}</Body>
       </View>
-      {note ? (
-        <View className="bg-warn rounded-xl p-3">
-          <Text className="text-warn-foreground text-base">{note}</Text>
-        </View>
-      ) : null}
+      {note ? <Notice>{note}</Notice> : null}
       <View className="flex-row gap-2">
         <Button
           label="Directions"
           variant="ghost"
           className="h-12 flex-1"
-          onPress={() => openMaps(address)}
+          onPress={() => openMaps(address, mapsApp)}
         />
         {phone ? (
           <Button
@@ -214,9 +338,62 @@ function Stop({
   );
 }
 
-function ActiveDelivery({ job }: { job: Active }) {
+/** Confirms pickup by typing the order number printed on the bag. */
+function PickupCheck({ job, onClose }: { job: Active; onClose: () => void }) {
+  const [number, setNumber] = useState("");
   const pickedUp = useMutation(
-    trpc.courier.markPickedUp.mutationOptions(mutationDefaults),
+    trpc.courier.markPickedUp.mutationOptions({
+      onSuccess: () => {
+        onClose();
+        void refreshCourier();
+      },
+    }),
+  );
+  return (
+    <Sheet onClose={onClose}>
+      <View style={{ gap: 14, padding: 20 }}>
+        <Text style={{ fontSize: 22, fontWeight: "700", color: colors.ink }}>
+          Check the order number
+        </Text>
+        <Text style={{ fontSize: 16, color: colors.muted }}>
+          Type the number on the bag or receipt, so you leave with the right
+          order.
+        </Text>
+        <Field
+          label="Order number"
+          value={number}
+          onChangeText={setNumber}
+          keyboardType="number-pad"
+          placeholder="1042"
+          autoFocus
+        />
+        {pickedUp.error ? (
+          <Text
+            accessibilityRole="alert"
+            style={{ color: "#B3261E", fontSize: 16 }}
+          >
+            {pickedUp.error.message}
+          </Text>
+        ) : null}
+        <Button
+          label="Confirm pickup"
+          busy={pickedUp.isPending}
+          disabled={number.trim().length === 0}
+          onPress={() =>
+            pickedUp.mutate({
+              deliveryId: job.id,
+              orderNumber: Number(number.replace(/\D/g, "")),
+            })
+          }
+        />
+      </View>
+    </Sheet>
+  );
+}
+
+function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
+  const arrived = useMutation(
+    trpc.courier.markArrived.mutationOptions(mutationDefaults),
   );
   const delivered = useMutation(
     trpc.courier.markDelivered.mutationOptions(mutationDefaults),
@@ -224,19 +401,26 @@ function ActiveDelivery({ job }: { job: Active }) {
   const release = useMutation(
     trpc.courier.release.mutationOptions(mutationDefaults),
   );
+  const [checking, setChecking] = useState(false);
   const atPickup = job.status === "claimed";
   const ready = job.orderStatus === "ready";
+  const step = atPickup ? (job.arrivedAt ? 2 : 1) : 3;
 
   return (
     <>
       <ScrollView contentContainerStyle={scrollContent}>
         <View className="flex-row items-center justify-between">
           <Chip tone="green">
-            {atPickup ? "Step 1 of 2 · Pick up" : "Step 2 of 2 · Drop off"}
+            {`Step ${step} of 3 · ${step === 1 ? "Go to the restaurant" : step === 2 ? "Pick up" : "Drop off"}`}
           </Chip>
-          <Text className="text-foreground text-lg font-bold">
-            {formatCents(job.payCents)}
-          </Text>
+          <View className="items-end">
+            <Text className="text-foreground text-lg font-bold">
+              {formatCents(job.payCents)}
+            </Text>
+            <Muted>
+              {formatCents(job.basePayCents)} + {formatCents(job.tipCents)} tip
+            </Muted>
+          </View>
         </View>
 
         {atPickup ? (
@@ -246,6 +430,7 @@ function ActiveDelivery({ job }: { job: Active }) {
               name={job.pickup.name}
               address={`${job.pickup.line1}, ${job.pickup.city}`}
               phone={job.pickup.phone}
+              mapsApp={job.mapsApp}
             />
             <Chip tone={ready ? "green" : "amber"}>
               {ready
@@ -278,18 +463,35 @@ function ActiveDelivery({ job }: { job: Active }) {
               .join(", ")}
             phone={job.dropoff.phone}
             note={job.dropoff.notes}
+            mapsApp={job.mapsApp}
           />
         )}
+        <Button
+          label={
+            job.unread > 0
+              ? `Message ${job.dropoff.name.split(" ")[0]} · ${job.unread} new`
+              : `Message ${job.dropoff.name.split(" ")[0]}`
+          }
+          variant={job.unread > 0 ? "primary" : "ghost"}
+          onPress={onChat}
+        />
       </ScrollView>
 
       <View className="border-border gap-2 border-t px-5 pt-4 pb-2">
         {atPickup ? (
           <>
-            <Button
-              label="I’ve picked it up"
-              busy={pickedUp.isPending}
-              onPress={() => pickedUp.mutate({ deliveryId: job.id })}
-            />
+            {job.arrivedAt ? (
+              <Button
+                label="I’ve picked it up"
+                onPress={() => setChecking(true)}
+              />
+            ) : (
+              <Button
+                label="I’m at the restaurant"
+                busy={arrived.isPending}
+                onPress={() => arrived.mutate({ deliveryId: job.id })}
+              />
+            )}
             <Button
               label="I can’t do this delivery"
               variant="quiet"
@@ -298,7 +500,7 @@ function ActiveDelivery({ job }: { job: Active }) {
               onPress={() =>
                 Alert.alert(
                   "Hand this delivery back?",
-                  "It goes back to the open list for another courier.",
+                  "It is offered to other drivers straight away.",
                   [
                     { text: "Keep it", style: "cancel" },
                     {
@@ -319,35 +521,98 @@ function ActiveDelivery({ job }: { job: Active }) {
           />
         )}
       </View>
+      {checking ? (
+        <PickupCheck job={job} onClose={() => setChecking(false)} />
+      ) : null}
     </>
   );
 }
 
 // -------------------------------------------------------------- Earnings
 
-function Earnings({ home }: { home: Home }) {
-  const history = useQuery(trpc.courier.history.queryOptions());
+type Period = "today" | "week" | "month";
+const PERIODS = [
+  ["today", "Today"],
+  ["week", "7 days"],
+  ["month", "30 days"],
+] as const;
+
+function Earnings() {
+  const q = useQuery(trpc.courier.earnings.queryOptions());
+  const [period, setPeriod] = useState<Period>("week");
+  if (q.isLoading) return <Spinner />;
+  const e = q.data;
+  if (!e) {
+    return (
+      <View className="flex-1 items-center justify-center gap-3 px-6">
+        <Body className="text-center">We couldn’t load your earnings.</Body>
+        <Button label="Try again" onPress={() => void q.refetch()} />
+      </View>
+    );
+  }
+  const t = e[period];
   return (
     <ScrollView contentContainerStyle={scrollContent}>
-      <View className="bg-accent rounded-2xl p-4">
-        <Muted>Earned today</Muted>
-        <Text className="text-foreground text-3xl font-bold">
-          {formatCents(home.today.earnedCents)}
-        </Text>
-        <Muted>
-          {home.today.deliveries}{" "}
-          {home.today.deliveries === 1 ? "delivery" : "deliveries"} · You keep
-          the whole delivery fee and tip.
-        </Muted>
+      <Choices options={PERIODS} value={period} onChange={setPeriod} />
+      <View className="bg-accent gap-2 rounded-2xl p-4">
+        <View>
+          <Muted>Earned</Muted>
+          <Text className="text-foreground text-3xl font-bold">
+            {formatCents(t.payCents + t.tipCents)}
+          </Text>
+        </View>
+        <Row label="Pay" value={formatCents(t.payCents)} />
+        <Row label="Tips" value={formatCents(t.tipCents)} />
+        <Row label="Deliveries" value={String(t.deliveries)} />
       </View>
+
       <Text className="text-foreground mt-2 text-xl font-bold">
-        Past deliveries
+        Pay statement
       </Text>
-      {history.isLoading ? (
-        <ActivityIndicator color={colors.green} />
-      ) : history.data?.length ? (
+      {e.days.length === 0 ? (
+        <Card className="items-center border-dashed py-8">
+          <Muted className="text-center text-base">
+            A line for each day you deliver appears here, with pay and tips
+            shown separately.
+          </Muted>
+        </Card>
+      ) : (
         <Card className="gap-0 py-1">
-          {history.data.map((d, i) => (
+          {e.days.map((d, i) => (
+            <View
+              key={d.day.toISOString()}
+              className={
+                i > 0
+                  ? "border-border flex-row items-center justify-between border-t py-3"
+                  : "flex-row items-center justify-between py-3"
+              }
+            >
+              <View>
+                <Body className="font-semibold">{dayOf(d.day)}</Body>
+                <Muted>
+                  {d.deliveries}{" "}
+                  {d.deliveries === 1 ? "delivery" : "deliveries"} ·{" "}
+                  {formatCents(d.payCents)} pay · {formatCents(d.tipCents)} tips
+                </Muted>
+              </View>
+              <Body className="font-semibold">
+                {formatCents(d.payCents + d.tipCents)}
+              </Body>
+            </View>
+          ))}
+        </Card>
+      )}
+
+      <Text className="text-foreground mt-2 text-xl font-bold">Past trips</Text>
+      {e.trips.length === 0 ? (
+        <Card className="items-center border-dashed py-8">
+          <Muted className="text-center text-base">
+            Finished deliveries and what you earned for each appear here.
+          </Muted>
+        </Card>
+      ) : (
+        <Card className="gap-0 py-1">
+          {e.trips.map((d, i) => (
             <View
               key={d.id}
               className={
@@ -359,24 +624,151 @@ function Earnings({ home }: { home: Home }) {
               <View>
                 <Body className="font-semibold">{d.pickupName}</Body>
                 <Muted>
-                  {d.deliveredAt?.toLocaleDateString([], {
-                    month: "short",
-                    day: "numeric",
-                  })}{" "}
-                  · {timeOf(d.deliveredAt)}
+                  {dayOf(d.deliveredAt)} · {timeOf(d.deliveredAt)}
+                  {d.miles ? ` · ${d.miles} mi` : ""}
                 </Muted>
               </View>
-              <Body className="font-semibold">{formatCents(d.payCents)}</Body>
+              <View className="items-end">
+                <Body className="font-semibold">{formatCents(d.payCents)}</Body>
+                <Muted>
+                  {formatCents(d.basePayCents)} + {formatCents(d.tipCents)} tip
+                </Muted>
+              </View>
             </View>
           ))}
         </Card>
-      ) : (
-        <Card className="items-center border-dashed py-8">
-          <Muted className="text-center text-base">
-            Finished deliveries and what you earned for each appear here.
-          </Muted>
-        </Card>
       )}
+    </ScrollView>
+  );
+}
+
+// --------------------------------------------------------------- Account
+
+const DISTANCES = [
+  [0, "Any"],
+  [2, "2 mi"],
+  [4, "4 mi"],
+  [6, "6 mi"],
+] as const;
+
+function DrivingCard({ profile }: { profile: Profile }) {
+  const save = useMutation(
+    trpc.courier.updateProfile.mutationOptions(mutationDefaults),
+  );
+  const current = {
+    vehicle: profile.vehicle,
+    maxTripMiles: profile.maxTripMiles,
+    avoidBridgesTunnels: profile.avoidBridgesTunnels,
+    mapsApp: profile.mapsApp,
+  };
+  const change = (patch: Partial<typeof current>) =>
+    save.mutate({ ...current, ...patch });
+  return (
+    <Card className="gap-4">
+      <Text className="text-foreground text-lg font-bold">How you deliver</Text>
+      <View className="gap-2">
+        <Muted className="font-semibold">Vehicle</Muted>
+        <Choices
+          options={
+            Object.entries(VEHICLE_LABEL) as [
+              keyof typeof VEHICLE_LABEL,
+              string,
+            ][]
+          }
+          value={profile.vehicle}
+          onChange={(vehicle) => change({ vehicle })}
+        />
+      </View>
+      <View className="gap-2">
+        <Muted className="font-semibold">Longest trip you’ll be offered</Muted>
+        <Choices
+          options={DISTANCES}
+          value={
+            DISTANCES.find(([d]) => d === (profile.maxTripMiles ?? 0))?.[0] ??
+            null
+          }
+          onChange={(d) => change({ maxTripMiles: d === 0 ? null : d })}
+        />
+      </View>
+      <View className="flex-row items-center justify-between gap-3">
+        <View className="flex-1">
+          <Body className="font-semibold">Avoid bridges and tunnels</Body>
+          <Muted>
+            Saved now. Offers can only follow it once routes are mapped.
+          </Muted>
+        </View>
+        <Switch
+          accessibilityLabel="Avoid bridges and tunnels"
+          value={profile.avoidBridgesTunnels}
+          onValueChange={(v) => change({ avoidBridgesTunnels: v })}
+          trackColor={{ true: colors.green, false: colors.line }}
+        />
+      </View>
+      <View className="gap-2">
+        <Muted className="font-semibold">Directions open in</Muted>
+        <Choices
+          options={[
+            ["apple", "Apple Maps"],
+            ["google", "Google Maps"],
+          ]}
+          value={profile.mapsApp}
+          onChange={(mapsApp) => change({ mapsApp })}
+        />
+      </View>
+    </Card>
+  );
+}
+
+function Account({ me }: { me: Me }) {
+  const profile = useQuery(trpc.courier.profile.queryOptions());
+  const p = profile.data;
+  return (
+    <ScrollView
+      contentContainerStyle={scrollContent}
+      keyboardShouldPersistTaps="handled"
+    >
+      <ProfileCard me={me} />
+      {p ? <DrivingCard profile={p} /> : null}
+      {p ? (
+        <Card className="gap-1.5">
+          <Text className="text-foreground text-lg font-bold">
+            How pay works
+          </Text>
+          <Muted className="text-base">
+            Set by {p.operatorName}. Pay follows the trip from the restaurant to
+            the customer, so every driver is offered the same amount.
+          </Muted>
+          <Row
+            label="Per minute of the trip"
+            value={formatCents(p.rates.payPerMinuteCents)}
+          />
+          <Row
+            label="Minutes added for pickup and the door"
+            value={String(p.rates.payHandlingMinutes)}
+          />
+          <Row label="Per mile" value={formatCents(p.rates.payPerMileCents)} />
+          <Row
+            label="Never less per hour, from accepting"
+            value={formatCents(p.rates.minHourlyCents)}
+          />
+          <Muted>You keep the whole tip on top.</Muted>
+        </Card>
+      ) : null}
+      <Card className="gap-2">
+        <Text className="text-foreground text-lg font-bold">Payouts</Text>
+        <Muted className="text-base">
+          Test payments are on, so no money moves yet. Adding a bank account for
+          weekly payouts arrives with real payments.
+        </Muted>
+      </Card>
+      <Card className="gap-2">
+        <Text className="text-foreground text-lg font-bold">Notifications</Text>
+        <Muted className="text-base">
+          Offers show while the app is open. Phone notifications are not
+          switched on yet.
+        </Muted>
+      </Card>
+      <AccountEnd />
     </ScrollView>
   );
 }
@@ -386,19 +778,35 @@ function Earnings({ home }: { home: Home }) {
 const COURIER_TABS = [
   ["deliveries", "Deliveries"],
   ["earnings", "Earnings"],
+  ["account", "Account"],
 ] as const;
+type CourierTab = (typeof COURIER_TABS)[number][0];
 
-export function CourierApp({ name }: { name: string }) {
-  const [tab, setTab] = useState<"deliveries" | "earnings">("deliveries");
+export function CourierApp({ me }: { me: Me }) {
+  const [tab, setTab] = useState<CourierTab>("deliveries");
+  const [chatting, setChatting] = useState(false);
   const home = useQuery({
     ...trpc.courier.home.queryOptions(),
-    refetchInterval: 4000,
+    refetchInterval: 3000,
   });
   const active = useQuery({
     ...trpc.courier.active.queryOptions(),
     refetchInterval: 4000,
   });
   const job = active.data;
+
+  if (job?.orderId && chatting) {
+    return (
+      <ChatScreen
+        orderId={job.orderId}
+        backLabel="Delivery"
+        onBack={() => {
+          setChatting(false);
+          void refreshCourier();
+        }}
+      />
+    );
+  }
 
   return (
     <Screen>
@@ -407,11 +815,15 @@ export function CourierApp({ name }: { name: string }) {
         title={
           job
             ? job.status === "claimed"
-              ? "Head to the restaurant"
+              ? job.arrivedAt
+                ? "Pick up the order"
+                : "Head to the restaurant"
               : "Deliver the order"
             : tab === "earnings"
               ? "Earnings"
-              : `Hi, ${name.split(" ")[0] ?? "there"}`
+              : tab === "account"
+                ? "Your account"
+                : `Hi, ${me.name.split(" ")[0] ?? "there"}`
         }
       />
 
@@ -425,18 +837,20 @@ export function CourierApp({ name }: { name: string }) {
               <Button label="Try again" onPress={() => void home.refetch()} />
             </>
           ) : (
-            <ActivityIndicator color={colors.green} />
+            <Spinner />
           )}
         </View>
       ) : job ? (
-        <ActiveDelivery job={job} />
+        <ActiveDelivery job={job} onChat={() => setChatting(true)} />
       ) : (
         <>
           <View className="flex-1">
             {tab === "deliveries" ? (
-              <Deliveries home={home.data} refetching={false} />
+              <Deliveries home={home.data} />
+            ) : tab === "earnings" ? (
+              <Earnings />
             ) : (
-              <Earnings home={home.data} />
+              <Account me={me} />
             )}
           </View>
           <Tabs tabs={COURIER_TABS} value={tab} onChange={setTab} />

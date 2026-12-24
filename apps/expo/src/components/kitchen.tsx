@@ -2,6 +2,8 @@ import { useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   Switch,
@@ -14,13 +16,34 @@ import { formatCents } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, trpc } from "~/utils/api";
+import { AccountEnd, ProfileCard } from "./account";
 import { Header, Tabs } from "./header";
-import { Body, Button, Card, Chip, colors, Muted, Screen, timeOf } from "./ui";
+import {
+  Body,
+  Button,
+  Card,
+  Chip,
+  Choices,
+  colors,
+  dayOf,
+  Field,
+  Muted,
+  Notice,
+  Row,
+  Screen,
+  scrollContent,
+  Sheet,
+  Spinner,
+  timeOf,
+} from "./ui";
 
+type Me = NonNullable<RouterOutputs["me"]["get"]>;
 type Board = RouterOutputs["kitchen"]["board"];
 type BoardOrder = Board["orders"][number];
+type MenuData = RouterOutputs["kitchen"]["menu"];
+type MenuRow = MenuData[number]["items"][number];
+type Profile = RouterOutputs["kitchen"]["profile"];
 
-const scrollContent = { gap: 16, paddingHorizontal: 20, paddingBottom: 32 };
 const READY_IN = [10, 20, 30, 45];
 const REJECT_REASONS = ["Too busy right now", "Out of an item", "Closing soon"];
 
@@ -42,7 +65,13 @@ function minutesSince(date: Date | null) {
   return m < 1 ? "just now" : `${m} min ago`;
 }
 
-function Ticket({ order }: { order: BoardOrder }) {
+function Ticket({
+  order,
+  cookAfterMatch,
+}: {
+  order: BoardOrder;
+  cookAfterMatch: boolean;
+}) {
   const accept = useMutation(
     trpc.kitchen.accept.mutationOptions(mutationDefaults),
   );
@@ -54,6 +83,7 @@ function Ticket({ order }: { order: BoardOrder }) {
   );
   const [minutes, setMinutes] = useState(20);
   const courier = order.delivery?.courierFirstName;
+  const arrived = !!order.delivery?.arrivedAt;
 
   return (
     <Card className="gap-3">
@@ -146,9 +176,19 @@ function Ticket({ order }: { order: BoardOrder }) {
         </>
       ) : order.status === "accepted" ? (
         <>
-          <Muted>
-            {courier ? `${courier} is collecting it.` : "Finding a courier."}
-          </Muted>
+          {arrived ? (
+            <Chip tone="green">{`${courier ?? "The driver"} is here`}</Chip>
+          ) : cookAfterMatch && !courier ? (
+            <Notice>
+              Hold off cooking. We’ll tell you here as soon as a driver accepts.
+            </Notice>
+          ) : (
+            <Muted>
+              {courier
+                ? `${courier} is on the way to collect it.`
+                : "Start cooking. A driver is sent to arrive as it’s ready."}
+            </Muted>
+          )}
           <Button
             label="Mark ready for pickup"
             busy={ready.isPending}
@@ -158,10 +198,12 @@ function Ticket({ order }: { order: BoardOrder }) {
       ) : (
         <Chip tone={order.status === "picked_up" ? "gray" : "green"}>
           {order.status === "picked_up"
-            ? `Collected by ${courier ?? "the courier"}`
-            : courier
-              ? `Waiting for ${courier}`
-              : "Waiting for a courier"}
+            ? `Collected by ${courier ?? "the driver"}`
+            : arrived
+              ? `${courier ?? "The driver"} is here`
+              : courier
+                ? `${courier} is on the way`
+                : "Finding a driver"}
         </Chip>
       )}
     </Card>
@@ -221,7 +263,11 @@ function Orders({ board }: { board: Board }) {
                 {label} ({list.length})
               </Text>
               {list.map((o) => (
-                <Ticket key={o.id} order={o} />
+                <Ticket
+                  key={o.id}
+                  order={o}
+                  cookAfterMatch={restaurant.cookAfterMatch}
+                />
               ))}
             </View>
           ) : null,
@@ -231,23 +277,102 @@ function Orders({ board }: { board: Board }) {
   );
 }
 
+/** Changes a dish's name, price and description, or adds a new dish. */
+function ItemSheet({
+  restaurantId,
+  categoryId,
+  item,
+  onClose,
+}: {
+  restaurantId: string;
+  categoryId: string;
+  item: MenuRow | null;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState(item?.name ?? "");
+  const [description, setDescription] = useState(item?.description ?? "");
+  const [price, setPrice] = useState(
+    item ? (item.priceCents / 100).toFixed(2) : "",
+  );
+  const save = useMutation(
+    trpc.kitchen.saveItem.mutationOptions({
+      onSuccess: () => {
+        void refreshKitchen();
+        onClose();
+      },
+    }),
+  );
+  const priceCents = Math.round(Number(price) * 100);
+  const ok = name.trim().length > 0 && price !== "" && priceCents >= 0;
+  return (
+    <Sheet onClose={onClose}>
+      <View style={{ gap: 12, padding: 20 }}>
+        <Text style={{ fontSize: 22, fontWeight: "700", color: colors.ink }}>
+          {item ? "Edit dish" : "Add a dish"}
+        </Text>
+        <Field label="Name" value={name} onChangeText={setName} />
+        <Field
+          label="Description"
+          value={description}
+          onChangeText={setDescription}
+          maxLength={240}
+        />
+        <Field
+          label="Price in dollars"
+          value={price}
+          onChangeText={setPrice}
+          keyboardType="decimal-pad"
+          placeholder="0.00"
+        />
+        {item?.optionSummary ? (
+          <Text style={{ fontSize: 14, color: colors.muted }}>
+            Choices: {item.optionSummary}. Edit choices on the website.
+          </Text>
+        ) : null}
+        {save.error ? (
+          <Text
+            accessibilityRole="alert"
+            style={{ color: "#B3261E", fontSize: 16 }}
+          >
+            {save.error.message}
+          </Text>
+        ) : null}
+        <Button
+          label="Save dish"
+          busy={save.isPending}
+          disabled={!ok}
+          onPress={() =>
+            save.mutate({
+              id: item?.id,
+              restaurantId,
+              categoryId,
+              name: name.trim(),
+              description: description.trim() || undefined,
+              priceCents,
+              isAvailable: item?.isAvailable ?? true,
+            })
+          }
+        />
+      </View>
+    </Sheet>
+  );
+}
+
 function Menu({ restaurantId }: { restaurantId: string }) {
   const menu = useQuery(trpc.kitchen.menu.queryOptions({ restaurantId }));
   const setAvailable = useMutation(
     trpc.kitchen.setItemAvailable.mutationOptions(mutationDefaults),
   );
-  if (menu.isLoading) {
-    return (
-      <View className="flex-1 items-center justify-center">
-        <ActivityIndicator color={colors.green} />
-      </View>
-    );
-  }
+  const [editing, setEditing] = useState<{
+    categoryId: string;
+    item: MenuRow | null;
+  } | null>(null);
+  if (menu.isLoading) return <Spinner />;
   return (
     <ScrollView contentContainerStyle={scrollContent}>
       <Muted className="text-base">
-        Switch a dish off when you run out. To add dishes or change prices, use
-        the OpenDash website.
+        Switch a dish off when you run out. Tap a dish to change its name or
+        price.
       </Muted>
       {(menu.data ?? []).map((c) => (
         <View key={c.id} className="gap-2">
@@ -261,13 +386,19 @@ function Menu({ restaurantId }: { restaurantId: string }) {
                   "flex-row items-center gap-3 py-3"
                 }
               >
-                <View className="flex-1">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit ${item.name}`}
+                  onPress={() => setEditing({ categoryId: c.id, item })}
+                  className="flex-1 active:opacity-70"
+                >
                   <Body className="font-semibold">{item.name}</Body>
                   <Muted>
                     {formatCents(item.priceCents)}
                     {item.isAvailable ? "" : " · Sold out"}
+                    {item.optionSummary ? " · Has choices" : ""}
                   </Muted>
-                </View>
+                </Pressable>
                 <Switch
                   accessibilityLabel={`${item.name} available`}
                   value={item.isAvailable}
@@ -282,20 +413,507 @@ function Menu({ restaurantId }: { restaurantId: string }) {
                 />
               </View>
             ))}
+            <Button
+              label={`Add a dish to ${c.name}`}
+              variant="quiet"
+              className="h-11"
+              onPress={() => setEditing({ categoryId: c.id, item: null })}
+            />
           </Card>
         </View>
       ))}
+      {editing ? (
+        <ItemSheet
+          restaurantId={restaurantId}
+          categoryId={editing.categoryId}
+          item={editing.item}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
     </ScrollView>
+  );
+}
+
+// ------------------------------------------------------------------ Sales
+
+type Period = "today" | "week" | "month";
+const PERIODS = [
+  ["today", "Today"],
+  ["week", "7 days"],
+  ["month", "30 days"],
+] as const;
+
+function Sales({ restaurantId }: { restaurantId: string }) {
+  const q = useQuery(trpc.kitchen.sales.queryOptions({ restaurantId }));
+  const [period, setPeriod] = useState<Period>("week");
+  if (q.isLoading) return <Spinner />;
+  const s = q.data;
+  if (!s) {
+    return (
+      <View className="flex-1 items-center justify-center gap-3 px-6">
+        <Body className="text-center">We couldn’t load your sales.</Body>
+        <Button label="Try again" onPress={() => void q.refetch()} />
+      </View>
+    );
+  }
+  const t = s[period];
+  const peak = Math.max(1, ...s.days.map((d) => d.cents));
+  return (
+    <ScrollView contentContainerStyle={scrollContent}>
+      <Choices options={PERIODS} value={period} onChange={setPeriod} />
+      <View className="bg-accent rounded-2xl p-4">
+        <Muted>Food sales</Muted>
+        <Text className="text-foreground text-3xl font-bold">
+          {formatCents(t.cents)}
+        </Text>
+        <Muted>
+          {t.orders} {t.orders === 1 ? "order" : "orders"} · You keep the full
+          menu price. OpenDash takes no share.
+        </Muted>
+      </View>
+
+      <Card className="gap-3">
+        <Muted className="font-semibold uppercase">Last 14 days</Muted>
+        <View
+          accessibilityLabel="Sales for each of the last 14 days"
+          style={{
+            flexDirection: "row",
+            alignItems: "flex-end",
+            gap: 4,
+            height: 96,
+          }}
+        >
+          {s.days.map((d) => (
+            <View
+              key={d.day.toISOString()}
+              style={{
+                flex: 1,
+                height: Math.max(3, (d.cents / peak) * 96),
+                borderRadius: 4,
+                backgroundColor: d.cents > 0 ? colors.green : colors.line,
+              }}
+            />
+          ))}
+        </View>
+        <View className="flex-row justify-between">
+          <Muted>{dayOf(s.days[0]?.day)}</Muted>
+          <Muted>Today</Muted>
+        </View>
+      </Card>
+
+      <Text className="text-foreground mt-2 text-xl font-bold">Top dishes</Text>
+      {s.topDishes.length === 0 ? (
+        <Card className="items-center border-dashed py-8">
+          <Muted className="text-center text-base">
+            Your best sellers over the last 30 days appear here.
+          </Muted>
+        </Card>
+      ) : (
+        <Card className="gap-1.5">
+          {s.topDishes.map((d) => (
+            <Row
+              key={d.name}
+              label={`${d.quantity} × ${d.name}`}
+              value={formatCents(d.cents)}
+            />
+          ))}
+        </Card>
+      )}
+
+      <Text className="text-foreground mt-2 text-xl font-bold">
+        Past orders
+      </Text>
+      {s.orders.length === 0 ? (
+        <Card className="items-center border-dashed py-8">
+          <Muted className="text-center text-base">
+            Orders you accept appear here.
+          </Muted>
+        </Card>
+      ) : (
+        <Card className="gap-0 py-1">
+          {s.orders.map((o, i) => (
+            <View
+              key={o.id}
+              className={
+                i > 0
+                  ? "border-border flex-row items-center justify-between border-t py-3"
+                  : "flex-row items-center justify-between py-3"
+              }
+            >
+              <View>
+                <Body className="font-semibold">#{o.number}</Body>
+                <Muted>
+                  {dayOf(o.placedAt)} · {timeOf(o.placedAt)} · {o.items}{" "}
+                  {o.items === 1 ? "item" : "items"}
+                </Muted>
+              </View>
+              <Body className="font-semibold">
+                {formatCents(o.subtotalCents)}
+              </Body>
+            </View>
+          ))}
+        </Card>
+      )}
+    </ScrollView>
+  );
+}
+
+// ------------------------------------------------- Restaurant page, account
+
+const WEEKDAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+const TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;
+
+function RestaurantPage({ profile }: { profile: Profile }) {
+  const [form, setForm] = useState({
+    name: profile.name,
+    cuisine: profile.cuisine ?? "",
+    description: profile.description ?? "",
+    phone: profile.phone ?? "",
+    prepMinutes: String(profile.prepMinutes),
+    line1: profile.address.line1,
+    line2: profile.address.line2 ?? "",
+    city: profile.address.city,
+    state: profile.address.state,
+    postalCode: profile.address.postalCode,
+  });
+  const set = (key: keyof typeof form) => (text: string) =>
+    setForm((f) => ({ ...f, [key]: text }));
+  const [hours, setHours] = useState<([string, string] | null)[]>(
+    profile.hours ?? WEEKDAYS.map(() => ["11:00", "21:00"]),
+  );
+  const save = useMutation(
+    trpc.kitchen.updateProfile.mutationOptions({
+      onSuccess: () => {
+        void refreshKitchen();
+        Alert.alert("Saved", "Customers see the changes straight away.");
+      },
+      onError: (e) => Alert.alert("That didn’t save", e.message),
+    }),
+  );
+  const badHours = hours.some(
+    (h) => h && (!TIME.test(h[0]) || !TIME.test(h[1])),
+  );
+  const prep = Number(form.prepMinutes);
+  const ok =
+    form.name.trim().length >= 2 &&
+    form.line1.trim().length >= 3 &&
+    form.city.trim().length >= 2 &&
+    form.state.trim().length >= 2 &&
+    form.postalCode.trim().length >= 3 &&
+    prep >= 5 &&
+    prep <= 120 &&
+    !badHours;
+
+  return (
+    <>
+      <Card className="gap-3">
+        <Text className="text-foreground text-lg font-bold">
+          Your restaurant page
+        </Text>
+        <Field label="Name" value={form.name} onChangeText={set("name")} />
+        <Field
+          label="Kind of food"
+          value={form.cuisine}
+          onChangeText={set("cuisine")}
+        />
+        <Field
+          label="Short description"
+          value={form.description}
+          onChangeText={set("description")}
+          maxLength={280}
+          multiline
+        />
+        <Field
+          label="Phone"
+          value={form.phone}
+          onChangeText={set("phone")}
+          keyboardType="phone-pad"
+        />
+        <Field
+          label="Usual minutes to prepare an order"
+          value={form.prepMinutes}
+          onChangeText={set("prepMinutes")}
+          keyboardType="number-pad"
+        />
+      </Card>
+      <Card className="gap-3">
+        <Text className="text-foreground text-lg font-bold">Address</Text>
+        <Field
+          label="Street address"
+          value={form.line1}
+          onChangeText={set("line1")}
+        />
+        <Field
+          label="Suite or floor"
+          value={form.line2}
+          onChangeText={set("line2")}
+        />
+        <View className="flex-row gap-2">
+          <Field
+            label="City"
+            flex={3}
+            value={form.city}
+            onChangeText={set("city")}
+          />
+          <Field
+            label="State"
+            flex={1.4}
+            value={form.state}
+            onChangeText={set("state")}
+            autoCapitalize="characters"
+          />
+          <Field
+            label="ZIP"
+            flex={2}
+            value={form.postalCode}
+            onChangeText={set("postalCode")}
+            keyboardType="numbers-and-punctuation"
+          />
+        </View>
+      </Card>
+      <Card className="gap-3">
+        <View className="gap-0.5">
+          <Text className="text-foreground text-lg font-bold">
+            Opening hours
+          </Text>
+          <Muted>
+            Use 24-hour times, such as 11:00 and 21:30. Outside these hours
+            customers see you as closed.
+          </Muted>
+        </View>
+        {WEEKDAYS.map((day, i) => {
+          const h = hours[i] ?? null;
+          const setDay = (next: [string, string] | null) =>
+            setHours((all) => all.map((x, j) => (j === i ? next : x)));
+          return (
+            <View key={day} className="gap-2">
+              <View className="flex-row items-center justify-between">
+                <Body className="font-semibold">{day}</Body>
+                <Switch
+                  accessibilityLabel={`Open on ${day}`}
+                  value={!!h}
+                  onValueChange={(on) => setDay(on ? ["11:00", "21:00"] : null)}
+                  trackColor={{ true: colors.green, false: colors.line }}
+                />
+              </View>
+              {h ? (
+                <View className="flex-row gap-2">
+                  <Field
+                    label="Opens"
+                    flex={1}
+                    value={h[0]}
+                    onChangeText={(t) => setDay([t, h[1]])}
+                    keyboardType="numbers-and-punctuation"
+                  />
+                  <Field
+                    label="Closes"
+                    flex={1}
+                    value={h[1]}
+                    onChangeText={(t) => setDay([h[0], t])}
+                    keyboardType="numbers-and-punctuation"
+                  />
+                </View>
+              ) : (
+                <Muted>Closed</Muted>
+              )}
+            </View>
+          );
+        })}
+      </Card>
+      <Button
+        label={badHours ? "Fix the opening times" : "Save restaurant page"}
+        busy={save.isPending}
+        disabled={!ok}
+        onPress={() =>
+          save.mutate({
+            restaurantId: profile.id,
+            name: form.name.trim(),
+            cuisine: form.cuisine.trim() || undefined,
+            description: form.description.trim() || undefined,
+            phone: form.phone.trim() || undefined,
+            prepMinutes: prep,
+            address: {
+              line1: form.line1,
+              line2: form.line2.trim() || undefined,
+              city: form.city,
+              state: form.state,
+              postalCode: form.postalCode,
+            },
+            hours,
+          })
+        }
+      />
+    </>
+  );
+}
+
+function StaffCard({ profile }: { profile: Profile }) {
+  const [email, setEmail] = useState("");
+  const invite = useMutation(
+    trpc.kitchen.inviteStaff.mutationOptions({
+      onSuccess: () => {
+        setEmail("");
+        void refreshKitchen();
+      },
+      onError: (e) => Alert.alert("That didn’t work", e.message),
+    }),
+  );
+  const remove = useMutation(
+    trpc.kitchen.removeStaff.mutationOptions(mutationDefaults),
+  );
+  return (
+    <Card className="gap-3">
+      <View className="gap-0.5">
+        <Text className="text-foreground text-lg font-bold">
+          Who can sign in
+        </Text>
+        <Muted>Everyone here can take orders and change the menu.</Muted>
+      </View>
+      {profile.staff.map((s) => (
+        <View key={s.userId} className="flex-row items-center gap-3">
+          <View className="flex-1">
+            <Body className="font-semibold">
+              {s.name || s.email}
+              {s.isMe ? " (you)" : ""}
+            </Body>
+            <Muted>{s.email}</Muted>
+          </View>
+          {s.isMe ? null : (
+            <Button
+              label="Remove"
+              variant="quiet"
+              className="h-11 px-2"
+              onPress={() =>
+                Alert.alert(`Remove ${s.name || s.email}?`, undefined, [
+                  { text: "Keep", style: "cancel" },
+                  {
+                    text: "Remove",
+                    style: "destructive",
+                    onPress: () =>
+                      remove.mutate({
+                        restaurantId: profile.id,
+                        userId: s.userId,
+                      }),
+                  },
+                ])
+              }
+            />
+          )}
+        </View>
+      ))}
+      {profile.pendingInvites.map((i) => (
+        <View key={i.id}>
+          <Body>{i.email}</Body>
+          <Muted>Invited. They get access the first time they sign in.</Muted>
+        </View>
+      ))}
+      <Field
+        label="Invite someone by email"
+        value={email}
+        onChangeText={setEmail}
+        keyboardType="email-address"
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+      <Button
+        label="Send invite"
+        variant="ghost"
+        busy={invite.isPending}
+        disabled={!/^\S+@\S+\.\S+$/.test(email.trim())}
+        onPress={() =>
+          invite.mutate({ restaurantId: profile.id, email: email.trim() })
+        }
+      />
+    </Card>
+  );
+}
+
+type MoreSection = "page" | "account";
+
+function More({ restaurantId, me }: { restaurantId: string; me: Me }) {
+  const profile = useQuery(trpc.kitchen.profile.queryOptions({ restaurantId }));
+  const [section, setSection] = useState<MoreSection>("page");
+  if (profile.isLoading) return <Spinner />;
+  const p = profile.data;
+  if (!p) {
+    return (
+      <View className="flex-1 items-center justify-center gap-3 px-6">
+        <Body className="text-center">We couldn’t load your restaurant.</Body>
+        <Button label="Try again" onPress={() => void profile.refetch()} />
+      </View>
+    );
+  }
+  return (
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      style={{ flex: 1 }}
+    >
+      <ScrollView
+        contentContainerStyle={scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Choices<MoreSection>
+          options={[
+            ["page", "Restaurant page"],
+            ["account", "Account"],
+          ]}
+          value={section}
+          onChange={setSection}
+        />
+        {section === "page" ? (
+          <RestaurantPage profile={p} />
+        ) : (
+          <>
+            <ProfileCard me={me} />
+            <StaffCard profile={p} />
+            <Card className="gap-2">
+              <Text className="text-foreground text-lg font-bold">Payouts</Text>
+              <Muted className="text-base">
+                Test payments are on, so no money moves yet. Adding a bank
+                account for payouts arrives with real payments.
+              </Muted>
+            </Card>
+            <Card className="gap-2">
+              <Text className="text-foreground text-lg font-bold">
+                Notifications
+              </Text>
+              <Muted className="text-base">
+                New orders show while the app is open. Phone notifications and
+                the new-order sound are not switched on yet.
+              </Muted>
+            </Card>
+            <AccountEnd />
+          </>
+        )}
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const KITCHEN_TABS = [
   ["orders", "Orders"],
   ["menu", "Menu"],
+  ["sales", "Sales"],
+  ["more", "More"],
 ] as const;
+type KitchenTab = (typeof KITCHEN_TABS)[number][0];
 
-export function KitchenApp({ restaurantId }: { restaurantId: string }) {
-  const [tab, setTab] = useState<"orders" | "menu">("orders");
+export function KitchenApp({
+  restaurantId,
+  me,
+}: {
+  restaurantId: string;
+  me: Me;
+}) {
+  const [tab, setTab] = useState<KitchenTab>("orders");
   const board = useQuery({
     ...trpc.kitchen.board.queryOptions({ restaurantId }),
     refetchInterval: 4000,
@@ -310,14 +928,22 @@ export function KitchenApp({ restaurantId }: { restaurantId: string }) {
         title={
           tab === "menu"
             ? "Menu"
-            : waiting > 0
-              ? `${waiting} new ${waiting === 1 ? "order" : "orders"}`
-              : "Orders"
+            : tab === "sales"
+              ? "Sales"
+              : tab === "more"
+                ? "Your restaurant"
+                : waiting > 0
+                  ? `${waiting} new ${waiting === 1 ? "order" : "orders"}`
+                  : "Orders"
         }
       />
       <View className="flex-1">
         {tab === "menu" ? (
           <Menu restaurantId={restaurantId} />
+        ) : tab === "sales" ? (
+          <Sales restaurantId={restaurantId} />
+        ) : tab === "more" ? (
+          <More restaurantId={restaurantId} me={me} />
         ) : board.data ? (
           <Orders board={board.data} />
         ) : (

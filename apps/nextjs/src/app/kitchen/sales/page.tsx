@@ -1,0 +1,181 @@
+"use client";
+
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+
+import { cn } from "@opendash/ui";
+import { formatCents, ORDER_STATUS_LABEL } from "@opendash/validators";
+
+import { Gate, Page } from "~/components/header";
+import { Card, Empty } from "~/components/ui";
+import { useMyRestaurant } from "~/components/use-restaurant";
+import { useTRPC } from "~/trpc/react";
+
+const PERIODS = [
+  ["today", "Today"],
+  ["week", "7 days"],
+  ["month", "30 days"],
+] as const;
+
+const shortDay = (d: Date) =>
+  d.toLocaleDateString([], { month: "short", day: "numeric" });
+
+function Sales({ restaurantId }: { restaurantId: string }) {
+  const trpc = useTRPC();
+  const q = useQuery(trpc.kitchen.sales.queryOptions({ restaurantId }));
+  const [period, setPeriod] = useState<(typeof PERIODS)[number][0]>("week");
+  const s = q.data;
+  if (!s) {
+    return (
+      <p className="text-muted-foreground text-sm">
+        {q.error ? "Sales could not be loaded." : "Loading sales…"}
+      </p>
+    );
+  }
+  const t = s[period];
+  const peak = Math.max(1, ...s.days.map((d) => d.cents));
+
+  return (
+    <>
+      <h1 className="text-3xl font-bold">Sales</h1>
+      <p className="text-muted-foreground mt-1 text-sm">
+        You keep the full menu price. OpenDash takes no share.
+      </p>
+
+      <div className="mt-6 flex gap-2">
+        {PERIODS.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={period === key}
+            onClick={() => setPeriod(key)}
+            className={cn(
+              "h-9 rounded-full border px-4 text-sm font-semibold",
+              period === key
+                ? "border-primary bg-accent text-accent-foreground"
+                : "hover:bg-muted",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-3">
+        {[
+          ["Food sales", formatCents(t.cents)],
+          ["Orders", String(t.orders)],
+          [
+            "Average order",
+            t.orders ? formatCents(Math.round(t.cents / t.orders)) : "–",
+          ],
+        ].map(([label, value]) => (
+          <Card key={label}>
+            <p className="text-muted-foreground text-sm">{label}</p>
+            <p className="mt-1 text-2xl font-bold tabular-nums">{value}</p>
+          </Card>
+        ))}
+      </div>
+
+      <Card className="mt-6">
+        <h2 className="text-lg font-bold">Last 14 days</h2>
+        <div className="mt-4 flex h-40 items-end gap-1.5">
+          {s.days.map((d) => (
+            <div
+              key={d.day.toISOString()}
+              title={`${shortDay(d.day)}: ${formatCents(d.cents)}, ${d.orders} orders`}
+              className={cn(
+                "flex-1 rounded-t",
+                d.cents > 0 ? "bg-primary" : "bg-border",
+              )}
+              style={{ height: `${Math.max(2, (d.cents / peak) * 100)}%` }}
+            />
+          ))}
+        </div>
+        <div className="text-muted-foreground mt-2 flex justify-between text-xs">
+          <span>{s.days[0] ? shortDay(s.days[0].day) : ""}</span>
+          <span>Today</span>
+        </div>
+        <table className="sr-only">
+          <caption>Sales for each of the last 14 days</caption>
+          <tbody>
+            {s.days.map((d) => (
+              <tr key={d.day.toISOString()}>
+                <th scope="row">{shortDay(d.day)}</th>
+                <td>{formatCents(d.cents)}</td>
+                <td>{d.orders} orders</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <section>
+          <h2 className="text-xl font-bold">Top dishes, 30 days</h2>
+          <div className="mt-3">
+            {s.topDishes.length === 0 ? (
+              <Empty title="No sales yet">Your best sellers appear here.</Empty>
+            ) : (
+              <ul className="flex flex-col divide-y rounded-xl border">
+                {s.topDishes.map((d) => (
+                  <li key={d.name} className="flex gap-3 px-4 py-3 text-sm">
+                    <span className="w-10 font-semibold tabular-nums">
+                      {d.quantity} ×
+                    </span>
+                    <span className="flex-1">{d.name}</span>
+                    <span className="tabular-nums">{formatCents(d.cents)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
+        <section>
+          <h2 className="text-xl font-bold">Past orders</h2>
+          <div className="mt-3">
+            {s.orders.length === 0 ? (
+              <Empty title="No orders yet">
+                Orders you accept appear here.
+              </Empty>
+            ) : (
+              <ul className="flex flex-col divide-y rounded-xl border">
+                {s.orders.map((o) => (
+                  <li key={o.id} className="flex gap-3 px-4 py-3 text-sm">
+                    <span className="w-14 font-semibold">#{o.number}</span>
+                    <span className="text-muted-foreground flex-1">
+                      {o.placedAt
+                        ? `${shortDay(o.placedAt)} · ${o.items} ${o.items === 1 ? "item" : "items"}`
+                        : ""}
+                      {o.status !== "delivered"
+                        ? ` · ${ORDER_STATUS_LABEL[o.status]}`
+                        : ""}
+                    </span>
+                    <span className="tabular-nums">
+                      {formatCents(o.subtotalCents)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
+      </div>
+    </>
+  );
+}
+
+function Mine() {
+  const restaurant = useMyRestaurant();
+  return restaurant ? <Sales restaurantId={restaurant.id} /> : null;
+}
+
+export default function KitchenSalesPage() {
+  return (
+    <Page>
+      <Gate need="staff">
+        <Mine />
+      </Gate>
+    </Page>
+  );
+}

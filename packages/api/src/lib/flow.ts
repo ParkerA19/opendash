@@ -3,14 +3,19 @@ import { TRPCError } from "@trpc/server";
 import type { DeliveryStatus, OrderStatus } from "@opendash/db/schema";
 import { and, eq, inArray } from "@opendash/db";
 import {
+  courierProfile,
   delivery,
+  deliveryOffer,
   ledgerEntry,
   order,
   orderEvent,
   payment,
 } from "@opendash/db/schema";
+import { finalPayCents } from "@opendash/validators";
 
 import type { Tx } from "./db";
+import { ratesOf, settle, writeLedger } from "./money";
+import { capture } from "./payments";
 
 /** The only moves an order may make. Anything else is refused. */
 export const ORDER_MOVES: Record<OrderStatus, OrderStatus[]> = {
@@ -165,7 +170,10 @@ export async function refundAndClose(
     .update(payment)
     .set({ status: "refunded" })
     .where(
-      and(eq(payment.orderId, input.orderId), eq(payment.status, "succeeded")),
+      and(
+        eq(payment.orderId, input.orderId),
+        inArray(payment.status, ["authorized", "succeeded"]),
+      ),
     );
   await tx.delete(ledgerEntry).where(eq(ledgerEntry.orderId, input.orderId));
   const job = await tx.query.delivery.findFirst({
@@ -178,6 +186,93 @@ export async function refundAndClose(
       actorId: input.actorId,
       note: `Order ${input.to}`,
     });
+    await tx
+      .update(deliveryOffer)
+      .set({ status: "expired", respondedAt: new Date() })
+      .where(
+        and(
+          eq(deliveryOffer.deliveryId, job.id),
+          eq(deliveryOffer.status, "pending"),
+        ),
+      );
+    if (job.courierId) {
+      await tx
+        .update(courierProfile)
+        .set({ state: "available" })
+        .where(eq(courierProfile.userId, job.courierId));
+    }
   }
   return updated;
+}
+
+/**
+ * Runs when an order is delivered: works out the driver's final pay, charges
+ * the card the final amount and rewrites the ledger to match.
+ */
+export async function settleOrder(tx: Tx, orderId: string) {
+  const o = await tx.query.order.findFirst({
+    where: eq(order.id, orderId),
+    with: { coop: true, delivery: true, payments: true },
+  });
+  if (!o?.delivery || o.settledAt) return;
+  const job = o.delivery;
+  const rates = ratesOf(o.coop);
+  const trip = {
+    miles: o.tripMiles ?? rates.fallbackTripTenthMiles / 10,
+    minutes: o.tripMinutes ?? 1,
+    assumed: o.tripMiles == null,
+  };
+  const started = job.claimedAt ?? job.createdAt;
+  const ended = job.deliveredAt ?? new Date();
+  const actualMinutes = Math.max(
+    0,
+    (ended.getTime() - started.getTime()) / 60000,
+  );
+  const settled = settle(
+    o,
+    finalPayCents(trip, rates, actualMinutes),
+    o.coop.passProcessingFee,
+  );
+  const held = o.payments.find((p) => p.status === "authorized");
+  const captured = await capture({
+    providerPaymentId: held?.providerPaymentId ?? null,
+    amountCents: settled.totalCents,
+  });
+  if (held) {
+    await tx
+      .update(payment)
+      .set({
+        status: "succeeded",
+        amountCents: settled.totalCents,
+        processingFeeCents: captured.processingFeeCents,
+      })
+      .where(eq(payment.id, held.id));
+  }
+  await tx
+    .update(order)
+    .set({
+      deliveryPayCents: settled.payCents,
+      deliveryRefundCents: settled.refundCents,
+      processingFeeCents: settled.processingFeeCents,
+      totalCents: settled.totalCents,
+      settledAt: new Date(),
+    })
+    .where(eq(order.id, o.id));
+  await tx
+    .update(delivery)
+    .set({
+      basePayCents: settled.payCents,
+      courierPayCents: settled.payCents + o.tipCents,
+    })
+    .where(eq(delivery.id, job.id));
+  await writeLedger(tx, {
+    orderId: o.id,
+    restaurantId: o.restaurantId,
+    coopId: o.coopId,
+    courierId: job.courierId,
+    provider: held?.provider ?? "test",
+    subtotalCents: o.subtotalCents,
+    tipCents: o.tipCents,
+    settled,
+  });
 }

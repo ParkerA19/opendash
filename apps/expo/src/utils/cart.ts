@@ -14,6 +14,8 @@ export interface Cart {
   restaurantId: string;
   restaurantSlug: string;
   restaurantName: string;
+  /** A note for the kitchen about the whole order. */
+  note: string;
   lines: CartLine[];
 }
 
@@ -51,6 +53,7 @@ export function useCart(owner: string) {
             restaurantId: restaurant.id,
             restaurantSlug: restaurant.slug,
             restaurantName: restaurant.name,
+            note: "",
             lines: [],
           };
     const key = [line.menuItemId, ...[...line.optionIds].sort()].join("|");
@@ -76,11 +79,17 @@ export function useCart(owner: string) {
     });
   }
 
+  function setNote(note: string) {
+    const current = carts.get(owner);
+    if (current) write(owner, { ...current, note });
+  }
+
   const lines = cart?.lines ?? [];
   return {
     cart,
     add,
     setQuantity,
+    setNote,
     clear: () => write(owner, null),
     subtotalCents: lines.reduce(
       (sum, l) => sum + l.unitPriceCents * l.quantity,

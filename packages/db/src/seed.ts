@@ -6,6 +6,16 @@
  */
 import { and, eq, sql } from "drizzle-orm";
 
+import {
+  cardCostCents,
+  computeTotals,
+  deliveryPriceCents,
+  estimateTrip,
+  formulaPayCents,
+  processingFeeFor,
+  straightLineMiles,
+} from "@opendash/validators";
+
 import { db } from "./client";
 import * as s from "./schema";
 
@@ -33,7 +43,7 @@ function person(id: string, name: string, email: string, phone: string) {
 
 async function main() {
   await db.execute(sql`
-    truncate table ledger_entry, payment, order_event, delivery,
+    truncate table message, delivery_offer, ledger_entry, payment, order_event, delivery,
       order_item_option, order_item, "order", "option", option_group,
       menu_item, menu_category, invite, restaurant_staff, restaurant,
       address, courier_profile, coop_member, coop,
@@ -61,9 +71,9 @@ async function main() {
   const [coop] = await db
     .insert(s.coop)
     .values({
-      name: "Eastside Couriers Co-op",
-      slug: "eastside",
-      city: "Oakland",
+      name: "OpenDash Brooklyn",
+      slug: "brooklyn",
+      city: "Brooklyn",
     })
     .returning();
   if (!coop) throw new Error("coop not created");
@@ -83,15 +93,35 @@ async function main() {
   ]);
   await db.insert(s.address).values({
     userId: "seed-customer",
-    line1: "412 Alder St",
+    label: "Home",
+    line1: "412 Driggs Ave",
     line2: "Apt 3",
-    city: "Oakland",
-    state: "CA",
-    postalCode: "94607",
-    lat: 37.8044,
-    lng: -122.2712,
-    notes: "Gate code 4410. Leave at the door.",
+    city: "Brooklyn",
+    state: "NY",
+    postalCode: "11211",
+    lat: 40.7195,
+    lng: -73.954,
+    notes: "Buzzer 3. Leave at the door.",
   });
+  await db.insert(s.address).values({
+    userId: "seed-customer",
+    label: "Work",
+    line1: "215 Knickerbocker Ave",
+    city: "Brooklyn",
+    state: "NY",
+    postalCode: "11237",
+    lat: 40.703,
+    lng: -73.924,
+  });
+  // Sam and Alex are waiting near the restaurants.
+  await db
+    .update(s.courierProfile)
+    .set({ lastLat: 40.7168, lastLng: -73.9575, lastSeenAt: now })
+    .where(eq(s.courierProfile.userId, "seed-courier"));
+  await db
+    .update(s.courierProfile)
+    .set({ lastLat: 40.7262, lastLng: -73.9512, lastSeenAt: now })
+    .where(eq(s.courierProfile.userId, "seed-courier-2"));
 
   async function addRestaurant(input: {
     name: string;
@@ -100,6 +130,8 @@ async function main() {
     line1: string;
     lat: number;
     lng: number;
+    postalCode: string;
+    description?: string;
     isOpen?: boolean;
     prepMinutes?: number;
     menu: {
@@ -122,9 +154,9 @@ async function main() {
       .insert(s.address)
       .values({
         line1: input.line1,
-        city: "Oakland",
-        state: "CA",
-        postalCode: "94607",
+        city: "Brooklyn",
+        state: "NY",
+        postalCode: input.postalCode,
         lat: input.lat,
         lng: input.lng,
       })
@@ -137,6 +169,17 @@ async function main() {
         name: input.name,
         slug: input.slug,
         cuisine: input.cuisine,
+        description: input.description,
+        // Open every day, late on Friday and Saturday.
+        hours: [
+          ["11:00", "22:00"],
+          ["11:00", "22:00"],
+          ["11:00", "22:00"],
+          ["11:00", "22:00"],
+          ["11:00", "22:00"],
+          ["11:00", "23:59"],
+          ["11:00", "23:59"],
+        ],
         addressId: addr.id,
         phone: "555-0150",
         isOpen: input.isOpen ?? true,
@@ -195,9 +238,11 @@ async function main() {
     name: "Luna's Kitchen",
     slug: "lunas-kitchen",
     cuisine: "Mexican",
-    line1: "88 Marsh Ave",
-    lat: 37.8151,
-    lng: -122.2585,
+    description: "Tacos and plates from a family kitchen on Bedford.",
+    line1: "188 Bedford Ave",
+    postalCode: "11211",
+    lat: 40.7172,
+    lng: -73.958,
     menu: [
       {
         category: "Tacos",
@@ -310,9 +355,11 @@ async function main() {
     name: "Green Bowl",
     slug: "green-bowl",
     cuisine: "Salads and grain bowls",
-    line1: "20 Fenn Ave",
-    lat: 37.8099,
-    lng: -122.2651,
+    description: "Grain bowls and salads, made to order.",
+    line1: "95 Grand St",
+    postalCode: "11249",
+    lat: 40.7158,
+    lng: -73.9642,
     prepMinutes: 20,
     menu: [
       {
@@ -336,9 +383,11 @@ async function main() {
     name: "Noodle Bar 9",
     slug: "noodle-bar-9",
     cuisine: "Noodles and dumplings",
-    line1: "9 Canal St",
-    lat: 37.7989,
-    lng: -122.2743,
+    description: "Hand-pulled noodles and dumplings.",
+    line1: "620 Manhattan Ave",
+    postalCode: "11222",
+    lat: 40.724,
+    lng: -73.9505,
     prepMinutes: 35,
     menu: [
       {
@@ -362,9 +411,11 @@ async function main() {
     name: "Pizzeria Sole",
     slug: "pizzeria-sole",
     cuisine: "Pizza",
-    line1: "301 Grove St",
-    lat: 37.8072,
-    lng: -122.2801,
+    description: "Wood-fired pizza by the pie.",
+    line1: "301 Graham Ave",
+    postalCode: "11211",
+    lat: 40.7135,
+    lng: -73.9442,
     isOpen: false,
     menu: [
       {
@@ -388,24 +439,33 @@ async function main() {
       id: "seed-customer",
       name: "Dana Rivera",
       phone: "555-0104",
-      line1: "412 Alder St",
+      line1: "412 Driggs Ave",
       line2: "Apt 3",
-      notes: "Gate code 4410. Leave at the door.",
+      postalCode: "11211",
+      lat: 40.7195,
+      lng: -73.954,
+      notes: "Buzzer 3. Leave at the door.",
     },
     maya: {
       id: "seed-customer-2",
       name: "Maya Chen",
       phone: "555-0105",
-      line1: "77 Linden St",
+      line1: "77 Kent St",
       line2: null,
+      postalCode: "11222",
+      lat: 40.7305,
+      lng: -73.9575,
       notes: "Blue house, side door.",
     },
     jordan: {
       id: "seed-customer-3",
       name: "Jordan Lee",
       phone: "555-0106",
-      line1: "1530 Webster St",
+      line1: "215 Knickerbocker Ave",
       line2: "Unit 12",
+      postalCode: "11237",
+      lat: 40.703,
+      lng: -73.924,
       notes: null,
     },
   };
@@ -451,13 +511,29 @@ async function main() {
       (sum, l) => sum + l.item.priceCents * l.quantity,
       0,
     );
-    const deliveryFeeCents = fees.deliveryFeeCents;
-    const serviceFeeCents = Math.round(
-      (subtotalCents * fees.serviceFeeBps) / 10000,
-    );
-    const totalCents =
-      subtotalCents + deliveryFeeCents + serviceFeeCents + input.tipCents;
-    const cardFeeCents = Math.round(totalCents * 0.029) + 30;
+    const pickup = await db.query.address.findFirst({
+      where: eq(s.address.id, r.addressId),
+    });
+    if (!pickup) throw new Error("restaurant has no address");
+    const trip = estimateTrip(straightLineMiles(pickup, c), fees);
+    const deliveryFeeCents = deliveryPriceCents(trip, fees);
+    const payCents = formulaPayCents(trip, fees);
+    const held = computeTotals({
+      subtotalCents,
+      deliveryFeeCents,
+      tipCents: input.tipCents,
+      fees,
+    });
+    const delivered = input.stage === "delivered";
+    // Once delivered the customer is charged the driver's pay for delivery,
+    // not the full delivery price, and the card fee is worked out again.
+    const base = subtotalCents + payCents + input.tipCents;
+    const processingFeeCents = delivered
+      ? processingFeeFor(base)
+      : held.processingFeeCents;
+    const totalCents = delivered ? base + processingFeeCents : held.totalCents;
+    const cardFeeCents = cardCostCents(base + processingFeeFor(base));
+    const serviceFeeCents = 0;
 
     const stages: Stage[] = [
       "placed",
@@ -482,15 +558,25 @@ async function main() {
         customerPhone: c.phone,
         dropoffLine1: c.line1,
         dropoffLine2: c.line2,
-        dropoffCity: "Oakland",
-        dropoffState: "CA",
-        dropoffPostalCode: "94607",
+        dropoffCity: "Brooklyn",
+        dropoffState: "NY",
+        dropoffPostalCode: c.postalCode,
+        dropoffLat: c.lat,
+        dropoffLng: c.lng,
         dropoffNotes: c.notes,
         subtotalCents,
         deliveryFeeCents,
         serviceFeeCents,
         tipCents: input.tipCents,
+        processingFeeCents,
         totalCents,
+        holdCents: held.totalCents,
+        deliveryPayCents: payCents,
+        deliveryRefundCents: deliveryFeeCents - payCents,
+        tripMiles: trip.miles,
+        tripMinutes: trip.minutes,
+        readyInMinutes: 25,
+        settledAt: delivered ? at(4) : null,
         placedAt,
         estimatedReadyAt: reached("accepted")
           ? new Date(placedAt.getTime() + 25 * 60 * 1000)
@@ -514,8 +600,9 @@ async function main() {
       provider: "test",
       providerPaymentId: `test_seed_${o.number}`,
       amountCents: totalCents,
+      authorizedCents: held.totalCents,
       processingFeeCents: cardFeeCents,
-      status: "succeeded",
+      status: delivered ? "succeeded" : "authorized",
       createdAt: placedAt,
     });
 
@@ -532,7 +619,7 @@ async function main() {
         orderId: o.id,
         recipientType: "courier",
         recipientId: courierId,
-        amountCents: deliveryFeeCents,
+        amountCents: payCents,
         reason: "delivery_fee",
       },
       {
@@ -546,7 +633,7 @@ async function main() {
         orderId: o.id,
         recipientType: "coop",
         recipientId: coopId,
-        amountCents: serviceFeeCents - cardFeeCents,
+        amountCents: base + processingFeeFor(base) - base - cardFeeCents,
         reason: "service_fee",
       },
       {
@@ -581,10 +668,6 @@ async function main() {
     if (reached("ready")) orderStep("accepted", "ready", 2, "seed-staff");
 
     if (reached("accepted")) {
-      const pickup = await db.query.address.findFirst({
-        where: eq(s.address.id, r.addressId),
-      });
-      if (!pickup) throw new Error("restaurant has no address");
       const deliveryStatus = !reached("claimed")
         ? "open"
         : (input.stage as "claimed" | "picked_up" | "delivered");
@@ -605,9 +688,18 @@ async function main() {
           dropoffPhone: c.phone,
           dropoffLine1: c.line1,
           dropoffLine2: c.line2,
-          dropoffCity: "Oakland",
+          dropoffCity: "Brooklyn",
+          dropoffLat: c.lat,
+          dropoffLng: c.lng,
           dropoffNotes: c.notes,
-          courierPayCents: deliveryFeeCents + input.tipCents,
+          courierPayCents: payCents + input.tipCents,
+          basePayCents: payCents,
+          tipCents: input.tipCents,
+          tripMiles: trip.miles,
+          tripMinutes: trip.minutes,
+          matchFrom: at(1),
+          openToAllAt: at(1),
+          arrivedAt: reached("picked_up") ? at(3) : null,
           claimedAt: reached("claimed") ? at(2) : null,
           pickedUpAt: reached("picked_up") ? at(3) : null,
           deliveredAt: reached("delivered") ? at(4) : null,
@@ -776,7 +868,7 @@ async function main() {
   });
 
   console.log("Seeded. Sign in with any of these emails:");
-  console.log("  admin@opendash.test  (co-op admin)");
+  console.log("  admin@opendash.test  (operator)");
   console.log("  luna@opendash.test   (restaurant staff, Luna's Kitchen)");
   console.log("  sam@opendash.test    (courier)");
   console.log("  alex@opendash.test   (courier)");

@@ -1,5 +1,14 @@
 import type { PressableProps, TextProps, ViewProps } from "react-native";
-import { ActivityIndicator, Modal, Pressable, Text, View } from "react-native";
+import { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Keyboard,
+  Modal,
+  Pressable,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 function cx(...parts: (string | false | null | undefined)[]) {
@@ -79,6 +88,19 @@ export function Sheet({
   children: React.ReactNode;
 }) {
   const insets = useSafeAreaInsets();
+  // A sheet sits at the bottom of the screen, so it has to lift itself
+  // above the keyboard or its fields end up hidden behind it.
+  const [keyboard, setKeyboard] = useState(0);
+  useEffect(() => {
+    const show = Keyboard.addListener("keyboardWillShow", (e) =>
+      setKeyboard(e.endCoordinates.height),
+    );
+    const hide = Keyboard.addListener("keyboardWillHide", () => setKeyboard(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <Pressable
@@ -93,7 +115,7 @@ export function Sheet({
           borderTopLeftRadius: 24,
           borderTopRightRadius: 24,
           marginTop: -24,
-          paddingBottom: insets.bottom + 16,
+          paddingBottom: keyboard > 0 ? keyboard + 8 : insets.bottom + 16,
         }}
       >
         {children}
@@ -221,3 +243,152 @@ export function timeOf(date: Date | null | undefined) {
   if (!date) return "";
   return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
+
+export function dayOf(date: Date | null | undefined) {
+  if (!date) return "";
+  return date.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+export function Spinner() {
+  return (
+    <View className="flex-1 items-center justify-center">
+      <ActivityIndicator color={colors.green} />
+    </View>
+  );
+}
+
+/** A label on the left and a value on the right, for prices and totals. */
+export function Row({
+  label,
+  value,
+  strong,
+}: {
+  label: string;
+  value: string;
+  strong?: boolean;
+}) {
+  return (
+    <View className="flex-row justify-between gap-3">
+      <Text
+        className={
+          strong
+            ? "text-foreground flex-1 text-lg font-bold"
+            : "text-muted-foreground flex-1 text-base"
+        }
+      >
+        {label}
+      </Text>
+      <Text
+        className={
+          strong
+            ? "text-foreground text-lg font-bold"
+            : "text-foreground text-base"
+        }
+      >
+        {value}
+      </Text>
+    </View>
+  );
+}
+
+export function Field({
+  label,
+  flex,
+  ...props
+}: React.ComponentProps<typeof TextInput> & { label: string; flex?: number }) {
+  return (
+    <View style={{ gap: 4, flex }}>
+      <Muted className="font-semibold">{label}</Muted>
+      <TextInput
+        accessibilityLabel={label}
+        placeholderTextColor={colors.muted}
+        style={{
+          height: props.multiline ? 88 : 48,
+          borderWidth: 1,
+          borderColor: colors.line,
+          borderRadius: 12,
+          paddingHorizontal: 12,
+          paddingVertical: props.multiline ? 10 : 0,
+          fontSize: 16,
+          color: colors.ink,
+        }}
+        {...props}
+      />
+    </View>
+  );
+}
+
+/** A row of choices where one is picked, such as a tip amount. */
+export function Choices<T extends string | number>({
+  options,
+  value,
+  onChange,
+  wrap,
+}: {
+  options: readonly (readonly [T, string])[];
+  value: T | null;
+  onChange: (next: T) => void;
+  wrap?: boolean;
+}) {
+  const tall = options.some(([, label]) => label.includes("\n"));
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        gap: 8,
+        flexWrap: wrap ? "wrap" : "nowrap",
+      }}
+    >
+      {options.map(([key, label]) => {
+        const on = value === key;
+        return (
+          <Pressable
+            key={String(key)}
+            accessibilityRole="button"
+            accessibilityLabel={label.replace("\n", " ")}
+            accessibilityState={{ selected: on }}
+            onPress={() => onChange(key)}
+            style={{
+              height: tall ? 56 : 44,
+              flex: wrap ? undefined : 1,
+              paddingHorizontal: wrap ? 14 : 4,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: 12,
+              borderWidth: 1,
+              borderColor: on ? colors.green : colors.line,
+              backgroundColor: on ? colors.tint : "#FFFFFF",
+            }}
+          >
+            <Text
+              numberOfLines={tall ? 2 : 1}
+              style={{
+                fontSize: 14,
+                fontWeight: "600",
+                color: colors.ink,
+                textAlign: "center",
+              }}
+            >
+              {label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+/** A yellow note for something the person should know. */
+export function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <View className="bg-warn rounded-xl p-3">
+      <Text className="text-warn-foreground text-base">{children}</Text>
+    </View>
+  );
+}
+
+export const scrollContent = {
+  gap: 16,
+  paddingHorizontal: 20,
+  paddingBottom: 32,
+};

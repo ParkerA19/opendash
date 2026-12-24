@@ -15,10 +15,10 @@ export const metadata: Metadata = {
       : "http://localhost:3000",
   ),
   title: { default: "OpenDash", template: "%s · OpenDash" },
-  description: "Food delivery run by the couriers who deliver it.",
+  description: "Food delivery where the only fee is the card fee.",
   openGraph: {
     title: "OpenDash",
-    description: "Food delivery run by the couriers who deliver it.",
+    description: "Food delivery where the only fee is the card fee.",
     siteName: "OpenDash",
   },
 };

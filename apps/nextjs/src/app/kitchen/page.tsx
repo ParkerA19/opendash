@@ -47,14 +47,24 @@ function Items({ order }: { order: BoardOrder }) {
   );
 }
 
-function CourierLine({ order }: { order: BoardOrder }) {
+function CourierLine({
+  order,
+  cookAfterMatch,
+}: {
+  order: BoardOrder;
+  cookAfterMatch: boolean;
+}) {
   const d = order.delivery;
   if (!d) return null;
   return (
     <p className="text-muted-foreground mt-3 text-xs">
       {d.courierFirstName
-        ? `Courier: ${d.courierFirstName}${d.status === "picked_up" ? " has it" : " is coming"}`
-        : "No courier has claimed this yet"}
+        ? `Driver: ${d.courierFirstName}${d.status === "picked_up" ? " has it" : d.arrivedAt ? " is here" : " is on the way"}`
+        : order.status !== "accepted"
+          ? "Finding a driver"
+          : cookAfterMatch
+            ? "Hold off cooking until a driver accepts"
+            : "Start cooking. A driver is sent to arrive as it’s ready."}
     </p>
   );
 }
@@ -241,7 +251,10 @@ function Board({ restaurantId }: { restaurantId: string }) {
                   ) : null}
                   {o.status === "accepted" ? (
                     <>
-                      <CourierLine order={o} />
+                      <CourierLine
+                        order={o}
+                        cookAfterMatch={restaurant.cookAfterMatch}
+                      />
                       <Button
                         className="mt-3 w-full"
                         disabled={ready.isPending}
@@ -252,7 +265,10 @@ function Board({ restaurantId }: { restaurantId: string }) {
                     </>
                   ) : null}
                   {o.status === "ready" || o.status === "picked_up" ? (
-                    <CourierLine order={o} />
+                    <CourierLine
+                      order={o}
+                      cookAfterMatch={restaurant.cookAfterMatch}
+                    />
                   ) : null}
                 </article>
               ))}

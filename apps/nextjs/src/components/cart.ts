@@ -17,6 +17,8 @@ export interface Cart {
   restaurantSlug: string;
   restaurantName: string;
   lines: CartLine[];
+  /** A note for the kitchen, such as an allergy. */
+  note?: string;
 }
 
 const KEY = "opendash.cart";
@@ -98,6 +100,11 @@ export function useCart() {
     });
   }, []);
 
+  const setNote = useCallback((note: string) => {
+    const current = read();
+    if (current) write({ ...current, note });
+  }, []);
+
   const clear = useCallback(() => write(null), []);
 
   const subtotalCents = (cart?.lines ?? []).reduce(
@@ -106,5 +113,5 @@ export function useCart() {
   );
   const count = (cart?.lines ?? []).reduce((sum, l) => sum + l.quantity, 0);
 
-  return { cart, add, setQuantity, clear, subtotalCents, count };
+  return { cart, add, setQuantity, setNote, clear, subtotalCents, count };
 }

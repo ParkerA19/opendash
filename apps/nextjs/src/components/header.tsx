@@ -66,6 +66,7 @@ export function Header() {
             <>
               <NavLink href="/">Restaurants</NavLink>
               {me.data ? <NavLink href="/orders">Your orders</NavLink> : null}
+              {me.data ? <NavLink href="/account">Account</NavLink> : null}
             </>
           ) : experience === "restaurant" ? (
             <>
@@ -73,9 +74,11 @@ export function Header() {
                 Orders
               </NavLink>
               <NavLink href="/kitchen/menu">Menu</NavLink>
+              <NavLink href="/kitchen/sales">Sales</NavLink>
+              <NavLink href="/kitchen/restaurant">Restaurant</NavLink>
             </>
           ) : (
-            <NavLink href="/admin">Co-op</NavLink>
+            <NavLink href="/admin">Operator</NavLink>
           )}
         </nav>
         {me.isLoading ? null : me.data ? (
@@ -175,8 +178,8 @@ export function Gate({
         <h1 className="text-2xl font-bold">This page isn’t for your account</h1>
         <p className="text-muted-foreground mt-2 text-sm">
           {need === "staff"
-            ? "Restaurant screens open once a co-op admin invites your email address to a restaurant."
-            : "Only co-op admins can open this page."}{" "}
+            ? "Restaurant screens open once the operator invites your email address to a restaurant."
+            : "Only the operator can open this page."}{" "}
           You are signed in as {me.data.email}.
         </p>
         <Link href="/" className={buttonClass("ghost", "md", "mt-6")}>

@@ -13,7 +13,7 @@ export const EXPERIENCES: Record<Experience, { label: string; home: string }> =
   {
     customer: { label: "Customer", home: "/" },
     restaurant: { label: "Restaurant", home: "/kitchen" },
-    admin: { label: "Co-op admin", home: "/admin" },
+    admin: { label: "Operator", home: "/admin" },
   };
 
 const KEY = "opendash.experience";

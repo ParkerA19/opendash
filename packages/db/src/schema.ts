@@ -32,6 +32,7 @@ export const DELIVERY_STATUSES = [
 ] as const;
 export const PAYMENT_STATUSES = [
   "pending",
+  "authorized",
   "succeeded",
   "failed",
   "refunded",
@@ -49,6 +50,13 @@ export const LEDGER_REASONS = [
   "service_fee",
   "processing_fee",
 ] as const;
+export const OFFER_STATUSES = [
+  "pending",
+  "accepted",
+  "declined",
+  "expired",
+] as const;
+export const MAPS_APPS = ["apple", "google"] as const;
 export const INVITE_ROLES = ["admin", "courier", "restaurant_staff"] as const;
 
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
@@ -62,16 +70,38 @@ export const coop = pgTable("coop", (t) => ({
   name: t.text().notNull(),
   slug: t.text().notNull().unique(),
   city: t.text().notNull(),
-  timezone: t.text().notNull().default("America/Los_Angeles"),
+  timezone: t.text().notNull().default("America/New_York"),
   currency: t.text().notNull().default("usd"),
-  /** Share of the food subtotal kept to cover running costs, in basis points. */
-  serviceFeeBps: t.integer().notNull().default(1000),
-  /** Flat fee per delivery, paid in full to the courier. */
-  deliveryFeeCents: t.integer().notNull().default(400),
-  processingPaidBy: t
-    .text({ enum: ["coop", "restaurant"] })
-    .notNull()
-    .default("coop"),
+  /** Optional share of the food subtotal kept by the operator. Off by default. */
+  serviceFeeBps: t.integer().notNull().default(0),
+  /** When true the customer pays the card fee as its own line, at cost. */
+  passProcessingFee: t.boolean().notNull().default(true),
+  // Driver pay = payPerMinuteCents x (payHandlingMinutes + trip minutes)
+  //            + payPerMileCents x trip miles, from restaurant to customer.
+  payPerMinuteCents: t.integer().notNull().default(40),
+  payHandlingMinutes: t.integer().notNull().default(10),
+  payPerMileCents: t.integer().notNull().default(35),
+  /**
+   * Minimum pay per hour before tips, counted from accepting to drop-off.
+   * New York City's rate. The delivery price is set so it covers this.
+   */
+  minHourlyCents: t.integer().notNull().default(2213),
+  /** Minutes allowed in the delivery price for the drive to the restaurant. */
+  driveAllowanceMinutes: t.integer().notNull().default(10),
+  /** Drivers are offered an order this many minutes before the food is ready. */
+  dispatchLeadMinutes: t.integer().notNull().default(10),
+  /** Used to turn miles into minutes until a routing service is connected. */
+  minutesPerMile: t.integer().notNull().default(5),
+  /** Trip length assumed when an address has no map position, in tenths of a mile. */
+  fallbackTripTenthMiles: t.integer().notNull().default(15),
+  /** How long one driver has to answer an offer. */
+  offerSeconds: t.integer().notNull().default(30),
+  /** After this long every online driver can see and take the delivery. */
+  openToAllSeconds: t.integer().notNull().default(180),
+  /** After this long the customer is told no driver has been found yet. */
+  noDriverNoticeSeconds: t.integer().notNull().default(600),
+  /** When true the kitchen is asked to start cooking once a driver accepts. */
+  cookAfterMatch: t.boolean().notNull().default(false),
   createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
 }));
 
@@ -117,6 +147,10 @@ export const courierProfile = pgTable(
       .references(() => coop.id, { onDelete: "cascade" }),
     vehicle: t.text({ enum: VEHICLES }).notNull().default("bike"),
     state: t.text({ enum: COURIER_STATES }).notNull().default("offline"),
+    /** Longest restaurant-to-customer trip this driver will be offered. */
+    maxTripMiles: t.doublePrecision(),
+    avoidBridgesTunnels: t.boolean().notNull().default(false),
+    mapsApp: t.text({ enum: MAPS_APPS }).notNull().default("apple"),
     lastLat: t.doublePrecision(),
     lastLng: t.doublePrecision(),
     lastSeenAt: t.timestamp({ withTimezone: true }),
@@ -131,6 +165,7 @@ export const address = pgTable("address", (t) => ({
   id: t.uuid().primaryKey().defaultRandom(),
   /** The customer who saved it. Empty for a restaurant's address. */
   userId: t.text().references(() => user.id, { onDelete: "cascade" }),
+  label: t.text(),
   line1: t.text().notNull(),
   line2: t.text(),
   city: t.text().notNull(),
@@ -155,6 +190,12 @@ export const restaurant = pgTable(
     name: t.text().notNull(),
     slug: t.text().notNull(),
     cuisine: t.text(),
+    description: t.text(),
+    /**
+     * Opening hours, one entry per weekday starting on Sunday. Each is
+     * ["11:00", "21:00"] or null when closed. Empty means no hours are set.
+     */
+    hours: t.jsonb().$type<([string, string] | null)[]>(),
     addressId: t
       .uuid()
       .notNull()
@@ -303,8 +344,24 @@ export const order = pgTable(
     serviceFeeCents: t.integer().notNull(),
     taxCents: t.integer().notNull().default(0),
     tipCents: t.integer().notNull().default(0),
+    /** The card fee passed on to the customer, when the operator does that. */
+    processingFeeCents: t.integer().notNull().default(0),
     totalCents: t.integer().notNull(),
+    /** The total held on the card at checkout. The final total is never more. */
+    holdCents: t.integer().notNull().default(0),
+    /** What the driver earns before the tip. An estimate until delivery. */
+    deliveryPayCents: t.integer().notNull().default(0),
+    /** Delivery price minus driver pay, which the customer is never charged. */
+    deliveryRefundCents: t.integer().notNull().default(0),
+    /** When the final amount was worked out and charged. */
+    settledAt: t.timestamp({ withTimezone: true }),
+    tripMiles: t.doublePrecision(),
+    tripMinutes: t.integer(),
     note: t.text(),
+    /** Minutes the kitchen said it needs, kept so the clock can start at match. */
+    readyInMinutes: t.integer(),
+    /** Set when the customer chooses to keep waiting for a driver. */
+    keepWaitingAt: t.timestamp({ withTimezone: true }),
     estimatedReadyAt: t.timestamp({ withTimezone: true }),
     placedAt: t.timestamp({ withTimezone: true }),
     createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
@@ -373,7 +430,17 @@ export const delivery = pgTable(
     dropoffLat: t.doublePrecision(),
     dropoffLng: t.doublePrecision(),
     dropoffNotes: t.text(),
+    /** Base pay plus tip. */
     courierPayCents: t.integer().notNull(),
+    basePayCents: t.integer().notNull().default(0),
+    tipCents: t.integer().notNull().default(0),
+    tripMiles: t.doublePrecision(),
+    tripMinutes: t.integer(),
+    /** When drivers start being offered it, timed to the food being ready. */
+    matchFrom: t.timestamp({ withTimezone: true }),
+    /** When every online driver can see it, not only the one being offered it. */
+    openToAllAt: t.timestamp({ withTimezone: true }),
+    arrivedAt: t.timestamp({ withTimezone: true }),
     claimedAt: t.timestamp({ withTimezone: true }),
     pickedUpAt: t.timestamp({ withTimezone: true }),
     deliveredAt: t.timestamp({ withTimezone: true }),
@@ -383,6 +450,48 @@ export const delivery = pgTable(
     index("delivery_status_idx").on(table.coopId, table.status),
     index("delivery_courier_idx").on(table.courierId),
   ],
+);
+
+/** One driver being asked to take one delivery, with a time limit. */
+export const deliveryOffer = pgTable(
+  "delivery_offer",
+  (t) => ({
+    id: t.uuid().primaryKey().defaultRandom(),
+    deliveryId: t
+      .uuid()
+      .notNull()
+      .references(() => delivery.id, { onDelete: "cascade" }),
+    courierId: t
+      .text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    status: t.text({ enum: OFFER_STATUSES }).notNull().default("pending"),
+    expiresAt: t.timestamp({ withTimezone: true }).notNull(),
+    respondedAt: t.timestamp({ withTimezone: true }),
+    createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
+  }),
+  (table) => [
+    index("delivery_offer_delivery_idx").on(table.deliveryId),
+    index("delivery_offer_courier_idx").on(table.courierId, table.status),
+  ],
+);
+
+/** A text between the customer and the driver while an order is on its way. */
+export const message = pgTable(
+  "message",
+  (t) => ({
+    id: t.uuid().primaryKey().defaultRandom(),
+    orderId: t
+      .uuid()
+      .notNull()
+      .references(() => order.id, { onDelete: "cascade" }),
+    senderId: t.text().references(() => user.id, { onDelete: "set null" }),
+    senderRole: t.text({ enum: ["customer", "courier"] }).notNull(),
+    body: t.text().notNull(),
+    readAt: t.timestamp({ withTimezone: true }),
+    createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
+  }),
+  (table) => [index("message_order_idx").on(table.orderId)],
 );
 
 /** One change to an order or to its delivery, kept as an audit trail. */
@@ -414,6 +523,8 @@ export const payment = pgTable("payment", (t) => ({
   providerPaymentId: t.text(),
   amountCents: t.integer().notNull(),
   processingFeeCents: t.integer().notNull().default(0),
+  /** The amount first held on the card. amountCents is what was charged. */
+  authorizedCents: t.integer().notNull().default(0),
   status: t.text({ enum: PAYMENT_STATUSES }).notNull().default("pending"),
   createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
 }));
@@ -540,6 +651,7 @@ export const orderRelations = relations(order, ({ one, many }) => ({
   delivery: one(delivery),
   payments: many(payment),
   ledger: many(ledgerEntry),
+  messages: many(message),
 }));
 
 export const orderItemRelations = relations(orderItem, ({ one, many }) => ({
@@ -562,7 +674,23 @@ export const orderEventRelations = relations(orderEvent, ({ one }) => ({
   actor: one(user, { fields: [orderEvent.actorId], references: [user.id] }),
 }));
 
-export const deliveryRelations = relations(delivery, ({ one }) => ({
+export const deliveryOfferRelations = relations(deliveryOffer, ({ one }) => ({
+  delivery: one(delivery, {
+    fields: [deliveryOffer.deliveryId],
+    references: [delivery.id],
+  }),
+  courier: one(user, {
+    fields: [deliveryOffer.courierId],
+    references: [user.id],
+  }),
+}));
+
+export const messageRelations = relations(message, ({ one }) => ({
+  order: one(order, { fields: [message.orderId], references: [order.id] }),
+}));
+
+export const deliveryRelations = relations(delivery, ({ one, many }) => ({
+  offers: many(deliveryOffer),
   order: one(order, { fields: [delivery.orderId], references: [order.id] }),
   courier: one(user, { fields: [delivery.courierId], references: [user.id] }),
   coop: one(coop, { fields: [delivery.coopId], references: [coop.id] }),

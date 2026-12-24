@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
 import { cn } from "@opendash/ui";
-import { computeTotals, formatCents } from "@opendash/validators";
+import { formatCents } from "@opendash/validators";
 
 import { useCart } from "~/components/cart";
 import { Page } from "~/components/header";
@@ -22,6 +22,28 @@ import { useTRPC } from "~/trpc/react";
 
 type Restaurant = RouterOutputs["restaurant"]["bySlug"];
 type Item = Restaurant["categories"][number]["items"][number];
+
+const DAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+
+/** "21:30" as "9:30 pm". */
+function clock(time: string) {
+  const [h = 0, m = 0] = time.split(":").map(Number);
+  const hour = h % 12 === 0 ? 12 : h % 12;
+  return `${hour}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "am" : "pm"}`;
+}
+
+function todayHours(hours: NonNullable<Restaurant["hours"]>) {
+  const h = hours[new Date().getDay()];
+  return h ? `Open today ${clock(h[0])} to ${clock(h[1])}` : "Closed today";
+}
 
 function OptionPicker({
   item,
@@ -117,13 +139,8 @@ function OptionPicker({
 }
 
 function CartPanel({ restaurant }: { restaurant: Restaurant }) {
-  const { cart, setQuantity, subtotalCents } = useCart();
+  const { cart, setQuantity, setNote, subtotalCents } = useCart();
   const mine = cart?.restaurantId === restaurant.id ? cart : null;
-  const totals = computeTotals({
-    subtotalCents: mine ? subtotalCents : 0,
-    tipCents: 0,
-    fees: restaurant.fees,
-  });
 
   return (
     <aside className="lg:sticky lg:top-20 lg:self-start">
@@ -175,12 +192,23 @@ function CartPanel({ restaurant }: { restaurant: Restaurant }) {
                 </li>
               ))}
             </ul>
-            <dl className="mt-2 flex flex-col gap-1 border-t pt-3 text-sm">
-              <Row label="Food" value={totals.subtotalCents} />
-              <Row label="Delivery" value={totals.deliveryFeeCents} />
-              <Row label="Service fee" value={totals.serviceFeeCents} />
-              <Row label="Total before tip" value={totals.totalCents} bold />
+            <label className="mt-2 flex flex-col gap-1.5 border-t pt-3 text-sm">
+              <span className="font-medium">Note for the kitchen</span>
+              <textarea
+                rows={2}
+                maxLength={240}
+                placeholder="Allergies, no onions, extra napkins"
+                value={mine.note ?? ""}
+                onChange={(e) => setNote(e.target.value)}
+                className="bg-background placeholder:text-muted-foreground/70 rounded-lg border px-3 py-2 text-sm"
+              />
+            </label>
+            <dl className="mt-3 flex flex-col gap-1 border-t pt-3 text-sm">
+              <Row label="Food" value={subtotalCents} bold />
             </dl>
+            <p className="text-muted-foreground mt-1 text-xs">
+              Delivery, tip and the card fee are shown at checkout.
+            </p>
             <Link
               href="/checkout"
               className={buttonClass("primary", "lg", "mt-4 w-full")}
@@ -261,8 +289,30 @@ export default function RestaurantPage(props: {
               {r.isOpen ? <Chip tone="green">Open</Chip> : <Chip>Closed</Chip>}
             </div>
             <p className="text-muted-foreground mt-1 text-sm">
-              {r.cuisine} · {r.city} · Delivered by {r.coopName}
+              {r.cuisine} · {r.line1}, {r.city}
+              {r.phone ? ` · ${r.phone}` : ""}
             </p>
+            {r.description ? <p className="mt-3">{r.description}</p> : null}
+            {r.hours ? (
+              <details className="mt-3 text-sm">
+                <summary className="text-primary cursor-pointer font-medium">
+                  {todayHours(r.hours)}
+                </summary>
+                <dl className="mt-2 grid max-w-xs grid-cols-2 gap-y-1">
+                  {DAYS.map((day, i) => {
+                    const h = r.hours?.[i];
+                    return (
+                      <div key={day} className="contents">
+                        <dt className="text-muted-foreground">{day}</dt>
+                        <dd>
+                          {h ? `${clock(h[0])} to ${clock(h[1])}` : "Closed"}
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              </details>
+            ) : null}
             {!r.isOpen ? (
               <div className="mt-4">
                 <Notice tone="amber">

@@ -1,0 +1,320 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import type { RouterOutputs } from "@opendash/api";
+
+import { setExperience } from "~/components/experience";
+import { Gate, Page } from "~/components/header";
+import { Button, Card, Field, Input, Modal, Notice } from "~/components/ui";
+import { useTRPC } from "~/trpc/react";
+
+type Me = NonNullable<RouterOutputs["me"]["get"]>;
+type Address = RouterOutputs["me"]["addresses"][number];
+
+function Profile({ me }: { me: Me }) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(me.name);
+  const [phone, setPhone] = useState(me.phone ?? "");
+  const save = useMutation(
+    trpc.me.updateProfile.mutationOptions({
+      onSuccess: () =>
+        queryClient.invalidateQueries({ queryKey: trpc.me.pathKey() }),
+    }),
+  );
+  return (
+    <Card>
+      <h2 className="text-lg font-bold">Your details</h2>
+      <form
+        className="mt-4 grid gap-4 sm:grid-cols-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate({ name, phone: phone.trim() || undefined });
+        }}
+      >
+        <Field label="Name">
+          <Input
+            required
+            autoComplete="name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        <Field label="Phone" hint="Only your driver sees this.">
+          <Input
+            type="tel"
+            minLength={7}
+            autoComplete="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+          />
+        </Field>
+        <p className="text-muted-foreground text-sm sm:col-span-2">
+          You sign in as {me.email}.
+        </p>
+        {save.error ? (
+          <div className="sm:col-span-2">
+            <Notice tone="red">{save.error.message}</Notice>
+          </div>
+        ) : null}
+        <div className="flex items-center gap-3 sm:col-span-2">
+          <Button type="submit" disabled={save.isPending}>
+            Save details
+          </Button>
+          {save.isSuccess ? (
+            <span className="text-muted-foreground text-sm" role="status">
+              Saved.
+            </span>
+          ) : null}
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+function AddressForm({
+  address,
+  onDone,
+}: {
+  address: Address | null;
+  onDone: () => void;
+}) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const [f, setF] = useState({
+    label: address?.label ?? "",
+    line1: address?.line1 ?? "",
+    line2: address?.line2 ?? "",
+    city: address?.city ?? "",
+    state: address?.state ?? "",
+    postalCode: address?.postalCode ?? "",
+    notes: address?.notes ?? "",
+  });
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setF((s) => ({ ...s, [k]: e.target.value }));
+  const save = useMutation(
+    trpc.me.saveAddress.mutationOptions({
+      onSuccess: async () => {
+        await queryClient.invalidateQueries({ queryKey: trpc.me.pathKey() });
+        onDone();
+      },
+    }),
+  );
+  return (
+    <Modal title={address ? "Edit address" : "Add an address"} onClose={onDone}>
+      <form
+        className="grid gap-4 sm:grid-cols-6"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate({
+            id: address?.id,
+            label: f.label.trim() || undefined,
+            line1: f.line1,
+            line2: f.line2.trim() || undefined,
+            city: f.city,
+            state: f.state,
+            postalCode: f.postalCode,
+            notes: f.notes.trim() || undefined,
+          });
+        }}
+      >
+        <Field label="Name for this address" className="sm:col-span-6">
+          <Input
+            maxLength={30}
+            placeholder="Home"
+            value={f.label}
+            onChange={set("label")}
+          />
+        </Field>
+        <Field label="Street address" className="sm:col-span-4">
+          <Input
+            required
+            minLength={3}
+            value={f.line1}
+            onChange={set("line1")}
+          />
+        </Field>
+        <Field label="Apt or unit" className="sm:col-span-2">
+          <Input value={f.line2} onChange={set("line2")} />
+        </Field>
+        <Field label="City" className="sm:col-span-3">
+          <Input required minLength={2} value={f.city} onChange={set("city")} />
+        </Field>
+        <Field label="State" className="sm:col-span-1">
+          <Input
+            required
+            minLength={2}
+            value={f.state}
+            onChange={set("state")}
+          />
+        </Field>
+        <Field label="ZIP" className="sm:col-span-2">
+          <Input
+            required
+            minLength={3}
+            value={f.postalCode}
+            onChange={set("postalCode")}
+          />
+        </Field>
+        <Field label="Note for the driver" className="sm:col-span-6">
+          <Input maxLength={240} value={f.notes} onChange={set("notes")} />
+        </Field>
+        {save.error ? (
+          <div className="sm:col-span-6">
+            <Notice tone="red">{save.error.message}</Notice>
+          </div>
+        ) : null}
+        <div className="flex justify-end gap-2 sm:col-span-6">
+          <Button variant="ghost" onClick={onDone}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={save.isPending}>
+            Save address
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function Addresses() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const list = useQuery(trpc.me.addresses.queryOptions());
+  const remove = useMutation(
+    trpc.me.deleteAddress.mutationOptions({
+      onSuccess: () =>
+        queryClient.invalidateQueries({ queryKey: trpc.me.pathKey() }),
+    }),
+  );
+  const [editing, setEditing] = useState<Address | "new" | null>(null);
+  return (
+    <Card>
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-bold">Saved addresses</h2>
+        <Button variant="ghost" size="sm" onClick={() => setEditing("new")}>
+          Add address
+        </Button>
+      </div>
+      {list.data?.length === 0 ? (
+        <p className="text-muted-foreground mt-3 text-sm">
+          Addresses you deliver to are saved here for next time.
+        </p>
+      ) : (
+        <ul className="mt-2 flex flex-col divide-y">
+          {list.data?.map((a) => (
+            <li key={a.id} className="flex items-center gap-3 py-3 text-sm">
+              <div className="flex-1">
+                <p className="font-semibold">{a.label ?? a.line1}</p>
+                <p className="text-muted-foreground">
+                  {[a.line1, a.line2, a.city, `${a.state} ${a.postalCode}`]
+                    .filter(Boolean)
+                    .join(", ")}
+                </p>
+              </div>
+              <Button variant="quiet" size="sm" onClick={() => setEditing(a)}>
+                Edit
+              </Button>
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={remove.isPending}
+                onClick={() => {
+                  if (window.confirm(`Remove ${a.label ?? a.line1}?`))
+                    remove.mutate({ id: a.id });
+                }}
+              >
+                Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {editing ? (
+        <AddressForm
+          address={editing === "new" ? null : editing}
+          onDone={() => setEditing(null)}
+        />
+      ) : null}
+    </Card>
+  );
+}
+
+function DeleteAccount() {
+  const trpc = useTRPC();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const remove = useMutation(
+    trpc.me.deleteAccount.mutationOptions({
+      onSuccess: async () => {
+        setExperience(null);
+        await queryClient.invalidateQueries();
+        router.push("/");
+      },
+    }),
+  );
+  return (
+    <Card>
+      <h2 className="text-lg font-bold">Delete your account</h2>
+      <p className="text-muted-foreground mt-1 text-sm">
+        Your name, email, phone and saved addresses are removed. Past orders
+        stay in the restaurant’s and driver’s records without your details. This
+        cannot be undone.
+      </p>
+      {remove.error ? (
+        <div className="mt-3">
+          <Notice tone="red">{remove.error.message}</Notice>
+        </div>
+      ) : null}
+      <Button
+        variant="danger"
+        className="mt-4"
+        disabled={remove.isPending}
+        onClick={() => {
+          if (
+            window.confirm(
+              "Delete your account for good? This cannot be undone.",
+            )
+          )
+            remove.mutate();
+        }}
+      >
+        Delete account
+      </Button>
+    </Card>
+  );
+}
+
+function Account() {
+  const trpc = useTRPC();
+  const me = useQuery(trpc.me.get.queryOptions());
+  if (!me.data) return null;
+  return (
+    <div className="flex flex-col gap-6">
+      <h1 className="text-3xl font-bold">Your account</h1>
+      <Profile me={me.data} />
+      <Addresses />
+      <Card>
+        <h2 className="text-lg font-bold">Payment</h2>
+        <p className="text-muted-foreground mt-1 text-sm">
+          Test payments are on, so no card is needed yet. Saved cards arrive
+          with real payments.
+        </p>
+      </Card>
+      <DeleteAccount />
+    </div>
+  );
+}
+
+export default function AccountPage() {
+  return (
+    <Page className="max-w-3xl">
+      <Gate need="signed-in">
+        <Account />
+      </Gate>
+    </Page>
+  );
+}

@@ -23,7 +23,7 @@ const CHOICES: { kind: AccountKind; title: string; body: string }[] = [
   {
     kind: "courier",
     title: "Deliver",
-    body: "Claim deliveries as a member of your co-op.",
+    body: "Get offered deliveries near you.",
   },
   {
     kind: "restaurant",
@@ -93,11 +93,11 @@ const SIGN_IN_COPY: Record<AccountKind, { title: string; hint: string }> = {
   },
   courier: {
     title: "Sign in to deliver",
-    hint: "Use the email address your co-op invited. We’ll send you a one-time code.",
+    hint: "Use the email address OpenDash invited. We’ll send you a one-time code.",
   },
   restaurant: {
     title: "Sign in to your restaurant",
-    hint: "Use the email address your co-op has on file for the restaurant. We’ll send you a one-time code.",
+    hint: "Use the email address OpenDash has on file for the restaurant. We’ll send you a one-time code.",
   },
 };
 

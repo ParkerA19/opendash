@@ -2,11 +2,12 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { and, desc, eq, inArray } from "@opendash/db";
+import { and, desc, eq, inArray, isNull, sql } from "@opendash/db";
 import {
+  address,
   courierProfile,
-  ledgerEntry,
   menuItem,
+  message,
   order,
   orderEvent,
   orderItem,
@@ -15,13 +16,92 @@ import {
   restaurant,
   user,
 } from "@opendash/db/schema";
-import { computeTotals, PlaceOrderInput } from "@opendash/validators";
+import {
+  computeTotals,
+  deliveryPriceCents,
+  estimateTrip,
+  formulaPayCents,
+  PlaceOrderInput,
+  straightLineMiles,
+} from "@opendash/validators";
 
-import { moveOrder } from "../lib/flow";
-import { charge } from "../lib/payments";
-import { protectedProcedure, roleProcedure } from "../trpc";
+import type { DbOrTx } from "../lib/db";
+import { moveOrder, refundAndClose } from "../lib/flow";
+import { advanceMatching } from "../lib/matching";
+import { ratesOf, settle, writeLedger } from "../lib/money";
+import { hold } from "../lib/payments";
+import { protectedProcedure, publicProcedure, roleProcedure } from "../trpc";
+
+/**
+ * Where an address is on the map. There is no geocoding service yet, so this
+ * only knows addresses the customer has saved with a position.
+ */
+async function findCoords(
+  db: DbOrTx,
+  userId: string | null,
+  dropoff: { line1: string; postalCode: string },
+) {
+  if (!userId) return { lat: null, lng: null };
+  const saved = await db.query.address.findFirst({
+    where: and(
+      eq(address.userId, userId),
+      eq(sql`lower(${address.line1})`, dropoff.line1.trim().toLowerCase()),
+      eq(address.postalCode, dropoff.postalCode.trim()),
+    ),
+  });
+  return { lat: saved?.lat ?? null, lng: saved?.lng ?? null };
+}
+
+/** Whether the customer has waited long enough to be told and given a choice. */
+function noDriverNotice(o: {
+  keepWaitingAt: Date | null;
+  delivery: { status: string; matchFrom: Date | null; createdAt: Date } | null;
+  coop: { noDriverNoticeSeconds: number };
+}) {
+  if (o.delivery?.status !== "open") return false;
+  const since = Math.max(
+    (o.delivery.matchFrom ?? o.delivery.createdAt).getTime(),
+    o.keepWaitingAt?.getTime() ?? 0,
+  );
+  return Date.now() - since >= o.coop.noDriverNoticeSeconds * 1000;
+}
 
 export const orderRouter = {
+  /**
+   * The delivery price for an address, before anything is ordered. It is
+   * fixed once shown: the final charge can only be lower.
+   */
+  quote: publicProcedure
+    .input(
+      z.object({
+        restaurantId: z.uuid(),
+        dropoff: z
+          .object({ line1: z.string(), postalCode: z.string() })
+          .optional(),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const r = await ctx.db.query.restaurant.findFirst({
+        where: eq(restaurant.id, input.restaurantId),
+        with: { coop: true, address: true },
+      });
+      if (!r) throw new TRPCError({ code: "NOT_FOUND" });
+      const rates = ratesOf(r.coop);
+      const coords = input.dropoff
+        ? await findCoords(ctx.db, ctx.session?.user.id ?? null, input.dropoff)
+        : { lat: null, lng: null };
+      const trip = estimateTrip(straightLineMiles(r.address, coords), rates);
+      return {
+        deliveryFeeCents: deliveryPriceCents(trip, rates),
+        driverPayCents: formulaPayCents(trip, rates),
+        trip,
+        fees: {
+          serviceFeeBps: r.coop.serviceFeeBps,
+          passProcessingFee: r.coop.passProcessingFee,
+        },
+      };
+    }),
+
   /**
    * Places and pays for an order. Prices come from the database, never from
    * the browser, and are copied onto the order so later menu edits cannot
@@ -32,7 +112,7 @@ export const orderRouter = {
     .mutation(async ({ ctx, input }) => {
       const r = await ctx.db.query.restaurant.findFirst({
         where: eq(restaurant.id, input.restaurantId),
-        with: { coop: true },
+        with: { coop: true, address: true },
       });
       if (!r) throw new TRPCError({ code: "NOT_FOUND" });
       if (!r.isOpen) {
@@ -109,11 +189,26 @@ export const orderRouter = {
         (sum, p) => sum + p.unitPriceCents * p.line.quantity,
         0,
       );
+      const rates = ratesOf(r.coop);
+      const coords = await findCoords(
+        ctx.db,
+        ctx.session.user.id,
+        input.dropoff,
+      );
+      const trip = estimateTrip(straightLineMiles(r.address, coords), rates);
+      // The most this order can cost. It is held on the card now and the
+      // final amount is charged at delivery.
       const totals = computeTotals({
         subtotalCents,
+        deliveryFeeCents: deliveryPriceCents(trip, rates),
         tipCents: input.tipCents,
         fees: r.coop,
       });
+      const estimate = settle(
+        totals,
+        formulaPayCents(trip, rates),
+        r.coop.passProcessingFee,
+      );
 
       return ctx.db.transaction(async (tx) => {
         const [created] = await tx
@@ -131,8 +226,15 @@ export const orderRouter = {
             dropoffState: input.dropoff.state,
             dropoffPostalCode: input.dropoff.postalCode,
             dropoffNotes: input.dropoff.notes,
+            dropoffLat: coords.lat,
+            dropoffLng: coords.lng,
             note: input.note,
             ...totals,
+            holdCents: totals.totalCents,
+            deliveryPayCents: estimate.payCents,
+            deliveryRefundCents: estimate.refundCents,
+            tripMiles: trip.miles,
+            tripMinutes: trip.minutes,
           })
           .returning();
         if (!created) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
@@ -162,58 +264,27 @@ export const orderRouter = {
           actorId: ctx.session.user.id,
         });
 
-        const paid = await charge({ amountCents: totals.totalCents });
+        const held = await hold({ amountCents: totals.totalCents });
         await tx.insert(payment).values({
           orderId: created.id,
-          provider: paid.provider,
-          providerPaymentId: paid.providerPaymentId,
+          provider: held.provider,
+          providerPaymentId: held.providerPaymentId,
           amountCents: totals.totalCents,
-          processingFeeCents: paid.processingFeeCents,
-          status: "succeeded",
+          authorizedCents: totals.totalCents,
+          processingFeeCents: estimate.cardCostCents,
+          status: "authorized",
         });
-
-        // Every cent of the payment, by who receives it. The card fee comes
-        // out of whichever side the co-op has chosen to absorb it.
-        const fee = paid.processingFeeCents;
-        const coopPays = r.coop.processingPaidBy === "coop";
-        await tx.insert(ledgerEntry).values([
-          {
-            orderId: created.id,
-            recipientType: "restaurant",
-            recipientId: r.id,
-            amountCents: totals.subtotalCents - (coopPays ? 0 : fee),
-            reason: "food",
-          },
-          {
-            orderId: created.id,
-            recipientType: "courier",
-            recipientId: null,
-            amountCents: totals.deliveryFeeCents,
-            reason: "delivery_fee",
-          },
-          {
-            orderId: created.id,
-            recipientType: "courier",
-            recipientId: null,
-            amountCents: totals.tipCents,
-            reason: "tip",
-          },
-          {
-            orderId: created.id,
-            recipientType: "coop",
-            recipientId: r.coopId,
-            amountCents:
-              totals.serviceFeeCents + totals.taxCents - (coopPays ? fee : 0),
-            reason: "service_fee",
-          },
-          {
-            orderId: created.id,
-            recipientType: "processor",
-            recipientId: paid.provider,
-            amountCents: fee,
-            reason: "processing_fee",
-          },
-        ]);
+        // Written from the estimate now and again, for real, at delivery.
+        await writeLedger(tx, {
+          orderId: created.id,
+          restaurantId: r.id,
+          coopId: r.coopId,
+          courierId: null,
+          provider: held.provider,
+          subtotalCents: totals.subtotalCents,
+          tipCents: totals.tipCents,
+          settled: estimate,
+        });
 
         await moveOrder(tx, {
           orderId: created.id,
@@ -222,11 +293,29 @@ export const orderRouter = {
           set: { placedAt: new Date() },
         });
 
-        // Remember the name and phone for next time.
+        // Remember the name, phone and address for next time.
         await tx
           .update(user)
           .set({ name: input.name, phone: input.phone })
           .where(eq(user.id, ctx.session.user.id));
+        const known = await tx.query.address.findFirst({
+          where: and(
+            eq(address.userId, ctx.session.user.id),
+            eq(sql`lower(${address.line1})`, input.dropoff.line1.toLowerCase()),
+            eq(address.postalCode, input.dropoff.postalCode),
+          ),
+        });
+        if (!known) {
+          await tx.insert(address).values({
+            userId: ctx.session.user.id,
+            line1: input.dropoff.line1,
+            line2: input.dropoff.line2,
+            city: input.dropoff.city,
+            state: input.dropoff.state,
+            postalCode: input.dropoff.postalCode,
+            notes: input.dropoff.notes,
+          });
+        }
 
         return { id: created.id, number: created.number };
       });
@@ -237,7 +326,7 @@ export const orderRouter = {
     const rows = await ctx.db.query.order.findMany({
       where: eq(order.customerId, ctx.session.user.id),
       orderBy: desc(order.createdAt),
-      limit: 20,
+      limit: 50,
       with: { restaurant: true },
     });
     return rows.map((o) => ({
@@ -270,6 +359,9 @@ export const orderRouter = {
         },
       });
       if (!o) throw new TRPCError({ code: "NOT_FOUND" });
+      if (o.delivery?.status === "open") {
+        await advanceMatching(ctx.db, o.coopId);
+      }
 
       const me = ctx.session.user.id;
       const isCustomer = o.customerId === me;
@@ -288,6 +380,20 @@ export const orderRouter = {
             where: eq(courierProfile.userId, courier.id),
           })
         : null;
+
+      const unread =
+        isCustomer || isCourier
+          ? await ctx.db.$count(
+              message,
+              and(
+                eq(message.orderId, o.id),
+                eq(message.senderRole, isCustomer ? "courier" : "customer"),
+                isNull(message.readAt),
+              ),
+            )
+          : 0;
+      const waitingForDriver = o.delivery?.status === "open";
+      const notice = noDriverNotice(o);
 
       const sum = (type: (typeof o.ledger)[number]["recipientType"]) =>
         o.ledger
@@ -318,7 +424,27 @@ export const orderRouter = {
           serviceFeeCents: o.serviceFeeCents,
           taxCents: o.taxCents,
           tipCents: o.tipCents,
+          processingFeeCents: o.processingFeeCents,
           totalCents: o.totalCents,
+          /** The most that could be charged, held on the card at checkout. */
+          holdCents: o.holdCents,
+          /** What the driver gets before the tip. An estimate until settled. */
+          deliveryPayCents: o.deliveryPayCents,
+          /** The part of the delivery price the customer is not charged. */
+          deliveryRefundCents: o.deliveryRefundCents,
+          settled: o.settledAt != null,
+        },
+        tripMiles: o.tripMiles,
+        waitingForDriver,
+        noDriverNotice: notice,
+        /** A customer can cancel until the kitchen accepts, or when no driver is found. */
+        canCancel: isCustomer && (o.status === "placed" || notice),
+        chat: {
+          open:
+            (isCustomer || isCourier) &&
+            (o.delivery?.status === "claimed" ||
+              o.delivery?.status === "picked_up"),
+          unread,
         },
         restaurant: {
           id: o.restaurant.id,
@@ -350,6 +476,7 @@ export const orderRouter = {
               status: o.delivery.status,
               courierFirstName: courier?.name.split(" ")[0] ?? null,
               vehicle: profile?.vehicle ?? null,
+              arrivedAt: o.delivery.arrivedAt,
               pickedUpAt: o.delivery.pickedUpAt,
               deliveredAt: o.delivery.deliveredAt,
             }
@@ -367,5 +494,54 @@ export const orderRouter = {
               }
             : null,
       };
+    }),
+
+  /** The customer cancels and gets everything back. */
+  cancel: protectedProcedure
+    .input(z.object({ id: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const o = await ctx.db.query.order.findFirst({
+        where: and(
+          eq(order.id, input.id),
+          eq(order.customerId, ctx.session.user.id),
+        ),
+        with: { delivery: true, coop: true },
+      });
+      if (!o) throw new TRPCError({ code: "NOT_FOUND" });
+      const noDriver = noDriverNotice(o);
+      if (o.status !== "placed" && !noDriver) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            "The kitchen has already started on this order, so it can't be cancelled here.",
+        });
+      }
+      await ctx.db.transaction((tx) =>
+        refundAndClose(tx, {
+          orderId: o.id,
+          to: "cancelled",
+          actorId: ctx.session.user.id,
+          note: noDriver
+            ? "Cancelled by the customer: no driver found"
+            : "Cancelled by the customer",
+        }),
+      );
+      return { ok: true };
+    }),
+
+  /** The customer chooses to keep waiting for a driver. */
+  keepWaiting: protectedProcedure
+    .input(z.object({ id: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db
+        .update(order)
+        .set({ keepWaitingAt: new Date() })
+        .where(
+          and(
+            eq(order.id, input.id),
+            eq(order.customerId, ctx.session.user.id),
+          ),
+        );
+      return { ok: true };
     }),
 } satisfies TRPCRouterRecord;

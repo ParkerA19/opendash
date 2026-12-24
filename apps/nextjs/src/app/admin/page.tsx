@@ -77,10 +77,10 @@ function Manage({ order, onClose }: { order: Row; onClose: () => void }) {
             <Field
               label={
                 order.delivery.courierName
-                  ? "Give to another courier"
-                  : "Assign a courier"
+                  ? "Give to another driver"
+                  : "Assign a driver"
               }
-              hint="Only couriers who are not on a delivery are listed."
+              hint="Only drivers who are not on a delivery are listed."
             >
               <select
                 required
@@ -88,7 +88,7 @@ function Manage({ order, onClose }: { order: Row; onClose: () => void }) {
                 value={courier}
                 onChange={(e) => setCourier(e.target.value)}
               >
-                <option value="">Choose a courier</option>
+                <option value="">Choose a driver</option>
                 {free.map((c) => (
                   <option key={c.userId} value={c.userId}>
                     {c.name} ({c.state === "offline" ? "offline" : "online"})
@@ -142,8 +142,8 @@ function Overview() {
   const { counts, orders } = q.data;
   const stats = [
     { label: "Orders in progress", value: counts.inProgress },
-    { label: "Couriers online", value: counts.couriersOnline },
-    { label: "Waiting for a courier", value: counts.unclaimed },
+    { label: "Drivers online", value: counts.couriersOnline },
+    { label: "Waiting for a driver", value: counts.unclaimed },
   ];
 
   return (
@@ -174,7 +174,7 @@ function Overview() {
                   "Restaurant",
                   "Customer",
                   "Status",
-                  "Courier",
+                  "Driver",
                   "Total",
                   "",
                 ].map((h) => (
@@ -265,7 +265,7 @@ export default function AdminPage() {
   return (
     <Page>
       <Gate need="admin">
-        <h1 className="mb-4 text-3xl font-bold">Co-op</h1>
+        <h1 className="mb-4 text-3xl font-bold">Operator</h1>
         <AdminTabs />
         <Overview />
       </Gate>

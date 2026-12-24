@@ -66,6 +66,29 @@ function noDriverNotice(o: {
   return Date.now() - since >= o.coop.noDriverNoticeSeconds * 1000;
 }
 
+/** A map point, or null when either coordinate is missing. */
+function point(lat: number | null, lng: number | null) {
+  return lat != null && lng != null ? { lat, lng } : null;
+}
+
+function driverSpot(
+  profile:
+    | {
+        lastLat: number | null;
+        lastLng: number | null;
+        lastSeenAt: Date | null;
+      }
+    | null
+    | undefined,
+) {
+  const at = point(profile?.lastLat ?? null, profile?.lastLng ?? null);
+  const seenAt = profile?.lastSeenAt;
+  if (!at || !seenAt || Date.now() - seenAt.getTime() > 10 * 60_000) {
+    return null;
+  }
+  return { ...at, seenAt };
+}
+
 export const orderRouter = {
   /**
    * The delivery price for an address, before anything is ordered. It is
@@ -478,6 +501,17 @@ export const orderRouter = {
               vehicle: profile?.vehicle ?? null,
               arrivedAt: o.delivery.arrivedAt,
               pickedUpAt: o.delivery.pickedUpAt,
+              pickup: point(o.delivery.pickupLat, o.delivery.pickupLng),
+              dropoff: point(o.delivery.dropoffLat, o.delivery.dropoffLng),
+              /**
+               * Where the driver is, shared only while they are on this
+               * delivery and only when the position is recent.
+               */
+              driver:
+                o.delivery.status === "claimed" ||
+                o.delivery.status === "picked_up"
+                  ? driverSpot(profile)
+                  : null,
               deliveredAt: o.delivery.deliveredAt,
             }
           : null,

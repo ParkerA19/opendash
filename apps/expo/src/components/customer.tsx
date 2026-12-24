@@ -25,6 +25,7 @@ import { useCart } from "~/utils/cart";
 import { AccountEnd, ProfileCard } from "./account";
 import { ChatScreen } from "./chat";
 import { Header, Tabs } from "./header";
+import { place, routeSummary, TripMap, useRoute } from "./map";
 import {
   Body,
   Button,
@@ -917,6 +918,53 @@ function Checkout({
 
 // ----------------------------------------------------------------- Orders
 
+type OrderDelivery = NonNullable<RouterOutputs["order"]["byId"]["delivery"]>;
+
+/** Where the driver is right now, with the route to their next stop. */
+function DriverMap({
+  delivery: d,
+  restaurantName,
+}: {
+  delivery: OrderDelivery;
+  restaurantName: string;
+}) {
+  const name = d.courierFirstName ?? "Your driver";
+  const pickup = place(d.pickup, restaurantName);
+  const home = place(d.dropoff, "You");
+  const driver = place(d.driver, name);
+  const pickedUp = d.status === "picked_up";
+  const next = pickedUp ? home : pickup;
+  const route = useRoute(
+    driver,
+    next,
+    d.vehicle === "foot" ? "walking" : "driving",
+  );
+  const stops = [
+    ...(pickup && !pickedUp ? [{ ...pickup, letter: "R" }] : []),
+    ...(home ? [{ ...home, letter: "H" }] : []),
+  ];
+  if (stops.length === 0 && !driver) return null;
+
+  return (
+    <View className="gap-2">
+      <TripMap
+        stops={stops}
+        route={route}
+        from={driver}
+        to={next}
+        driver={driver}
+      />
+      <Muted>
+        {!driver
+          ? `${name}’s location shows here once they are on the move.`
+          : route
+            ? `${name} is about ${routeSummary(route)} from ${pickedUp ? "you" : "the restaurant"}.`
+            : `${name} is ${pickedUp ? "on the way to you" : "heading to the restaurant"}.`}
+      </Muted>
+    </View>
+  );
+}
+
 const STEPS = [
   { status: "placed", label: "Order sent" },
   { status: "accepted", label: "Restaurant is preparing it" },
@@ -1040,6 +1088,11 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
             onPress={confirmCancel}
           />
         </Card>
+      ) : null}
+
+      {o.delivery &&
+      (o.delivery.status === "claimed" || o.delivery.status === "picked_up") ? (
+        <DriverMap delivery={o.delivery} restaurantName={o.restaurant.name} />
       ) : null}
 
       {o.chat.open ? (

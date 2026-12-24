@@ -14,9 +14,11 @@ import { formatCents, VEHICLE_LABEL } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, trpc } from "~/utils/api";
+import { useDriverTracking, useMyPosition } from "~/utils/tracking";
 import { AccountEnd, ProfileCard } from "./account";
 import { ChatScreen } from "./chat";
 import { Header, Tabs } from "./header";
+import { place, routeSummary, TripMap, useRoute } from "./map";
 import {
   Body,
   Button,
@@ -302,6 +304,7 @@ function Stop({
   phone,
   note,
   mapsApp,
+  children,
 }: {
   label: string;
   name: string;
@@ -309,6 +312,7 @@ function Stop({
   phone: string | null;
   note?: string | null;
   mapsApp: "apple" | "google";
+  children?: React.ReactNode;
 }) {
   return (
     <Card className="gap-3">
@@ -318,9 +322,10 @@ function Stop({
         <Body>{address}</Body>
       </View>
       {note ? <Notice>{note}</Notice> : null}
+      {children}
       <View className="flex-row gap-2">
         <Button
-          label="Directions"
+          label="Start navigation"
           variant="ghost"
           className="h-12 flex-1"
           onPress={() => openMaps(address, mapsApp)}
@@ -406,6 +411,34 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
   const ready = job.orderStatus === "ready";
   const step = atPickup ? (job.arrivedAt ? 2 : 1) : 3;
 
+  const me = useMyPosition();
+  const pickup = place(job.pickup, job.pickup.name);
+  const dropoff = place(job.dropoff, job.dropoff.name);
+  const next = atPickup ? pickup : dropoff;
+  const route = useRoute(
+    me,
+    next,
+    job.vehicle === "foot" ? "walking" : "driving",
+  );
+  const map = next ? (
+    <View className="gap-2">
+      <TripMap
+        stops={[{ ...next, letter: atPickup ? "R" : "C" }]}
+        route={route}
+        from={me}
+        to={next}
+        showsMe
+      />
+      <Muted>
+        {route
+          ? `About ${routeSummary(route)} from here.`
+          : me
+            ? "Finding the route."
+            : "Turn on location to see your route here."}
+      </Muted>
+    </View>
+  ) : null;
+
   return (
     <>
       <ScrollView contentContainerStyle={scrollContent}>
@@ -431,7 +464,9 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
               address={`${job.pickup.line1}, ${job.pickup.city}`}
               phone={job.pickup.phone}
               mapsApp={job.mapsApp}
-            />
+            >
+              {map}
+            </Stop>
             <Chip tone={ready ? "green" : "amber"}>
               {ready
                 ? "The order is ready"
@@ -464,7 +499,9 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
             phone={job.dropoff.phone}
             note={job.dropoff.notes}
             mapsApp={job.mapsApp}
-          />
+          >
+            {map}
+          </Stop>
         )}
         <Button
           label={
@@ -794,6 +831,16 @@ export function CourierApp({ me }: { me: Me }) {
     refetchInterval: 4000,
   });
   const job = active.data;
+  // On a delivery the position keeps flowing in the background, so the
+  // customer can follow along. Otherwise it is only read while online and
+  // the app is open, to offer the closest deliveries first.
+  useDriverTracking(
+    job
+      ? "delivery"
+      : home.data && home.data.state !== "offline"
+        ? "online"
+        : "off",
+  );
 
   if (job?.orderId && chatting) {
     return (

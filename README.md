@@ -112,11 +112,28 @@ Every rate and timing above is a setting on `/admin/setup`. The maths lives in
 Payments run through a test provider that approves every charge and moves no
 money. See `packages/api/src/lib/payments.ts`.
 
+### Maps and tracking
+
+- The driver's delivery screen shows an Apple map with the route to the next
+  stop and an estimate. "Start navigation" hands off to Apple or Google Maps
+  for turn-by-turn. The route comes from MapKit through a small local module,
+  `apps/expo/modules/route-directions`.
+- While a driver is on a delivery the app sends their position every few
+  seconds, including while Maps is in front, and stops when the delivery ends.
+  While they are only online it is read just while the app is open. See
+  `apps/expo/src/utils/tracking.ts`.
+- The customer sees the driver on a map in the app, and a distance in words on
+  the website.
+
+Adding a native package means regenerating and rebuilding the iOS app:
+`pnpm exec expo prebuild --platform ios`, then `pod install` in
+`apps/expo/ios`, then build.
+
 ### Not wired up yet
 
 These need outside accounts: real cards and payouts (Stripe), emailed sign-in
-codes, maps and address lookup (new addresses are assumed to be 1.5 miles
-away), driver location, and push notifications (Apple developer account).
+codes, address lookup (new addresses are assumed to be 1.5 miles away), a map
+on the website, and push notifications (Apple developer account).
 
 ### Checks
 

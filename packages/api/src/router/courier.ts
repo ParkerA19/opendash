@@ -202,7 +202,10 @@ export const courierRouter = {
         .update(courierProfile)
         .set({ lastLat: input.lat, lastLng: input.lng, lastSeenAt: new Date() })
         .where(eq(courierProfile.userId, ctx.session.user.id));
-      return { ok: true };
+      // Tells the phone whether to keep tracking in the background, so it
+      // stops as soon as the delivery is over.
+      const on = await activeDelivery(ctx.db, ctx.session.user.id);
+      return { ok: true, onDelivery: !!on };
     }),
 
   /** The delivery this driver is on, with what they need at each stop. */
@@ -239,12 +242,15 @@ export const courierRouter = {
       miles: d.tripMiles,
       minutes: d.tripMinutes,
       mapsApp: profile?.mapsApp ?? "apple",
+      vehicle: profile?.vehicle ?? null,
       unread,
       pickup: {
         name: d.pickupName,
         phone: d.pickupPhone,
         line1: d.pickupLine1,
         city: d.pickupCity,
+        lat: d.pickupLat,
+        lng: d.pickupLng,
       },
       dropoff: {
         name: d.dropoffName,
@@ -253,6 +259,8 @@ export const courierRouter = {
         line2: d.dropoffLine2,
         city: d.dropoffCity,
         notes: d.dropoffNotes,
+        lat: d.dropoffLat,
+        lng: d.dropoffLng,
       },
       arrivedAt: d.arrivedAt,
       pickedUpAt: d.pickedUpAt,

@@ -20,6 +20,53 @@ const STEPS = [
 ] as const;
 
 /** Messages with the driver, open while they have the order. */
+interface Point {
+  lat: number;
+  lng: number;
+}
+
+function milesBetween(a: Point, b: Point) {
+  const rad = Math.PI / 180;
+  const x = (b.lng - a.lng) * rad * Math.cos(((a.lat + b.lat) / 2) * rad);
+  const y = (b.lat - a.lat) * rad;
+  return (Math.sqrt(x * x + y * y) * 6371) / 1.609;
+}
+
+/**
+ * Where the driver is, in words. The phone app shows the same position on a
+ * live map; the website gets one when a map provider is chosen.
+ */
+function DriverSpot({
+  name,
+  driver,
+  next,
+  pickedUp,
+}: {
+  name: string;
+  driver: Point & { seenAt: Date };
+  next: Point | null;
+  pickedUp: boolean;
+}) {
+  const miles = next ? milesBetween(driver, next) : null;
+  const where = pickedUp ? "you" : "the restaurant";
+  return (
+    <Card>
+      <h2 className="text-lg font-bold">Where {name} is</h2>
+      <p className="mt-1">
+        {miles == null
+          ? `${name} is ${pickedUp ? "on the way to you" : "heading to the restaurant"}.`
+          : miles < 0.1
+            ? `${name} is right by ${where}.`
+            : `${name} is about ${miles.toFixed(1)} mi from ${where}.`}
+      </p>
+      <p className="text-muted-foreground mt-1 text-sm">
+        Updated {timeOf(driver.seenAt)}. Follow along on a live map in the phone
+        app.
+      </p>
+    </Card>
+  );
+}
+
 function Chat({ orderId, driver }: { orderId: string; driver: string }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -284,6 +331,19 @@ function OrderView({ id }: { id: string }) {
             </ol>
           </Card>
         )}
+
+        {o.delivery?.driver ? (
+          <DriverSpot
+            name={o.delivery.courierFirstName ?? "Your driver"}
+            driver={o.delivery.driver}
+            next={
+              o.delivery.status === "picked_up"
+                ? o.delivery.dropoff
+                : o.delivery.pickup
+            }
+            pickedUp={o.delivery.status === "picked_up"}
+          />
+        ) : null}
 
         {hadChat ? <Chat orderId={o.id} driver={driver} /> : null}
 

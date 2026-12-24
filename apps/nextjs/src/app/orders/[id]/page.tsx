@@ -6,14 +6,26 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { cn } from "@opendash/ui";
 import {
+  countdown,
   errorText,
+  failedText,
   formatCents,
   NO_ANSWER_REASON,
   VEHICLE_LABEL,
 } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
-import { Button, Card, Empty, Input, Notice, timeOf } from "~/components/ui";
+import { ProblemReports, ReportProblem } from "~/components/order-problems";
+import {
+  Button,
+  buttonClass,
+  Card,
+  Empty,
+  Input,
+  Notice,
+  timeOf,
+  useNow,
+} from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
 const STEPS = [
@@ -72,6 +84,44 @@ function DriverSpot({
   );
 }
 
+/** The driver is at the door and the customer isn't answering. */
+function DoorWait({
+  driver,
+  wait,
+}: {
+  driver: string;
+  wait: { until: Date; answered: boolean };
+}) {
+  const now = useNow();
+  const over = now >= wait.until.getTime();
+  return (
+    <Card className="border-warn-foreground/30 bg-warn text-warn-foreground">
+      <div role="alert">
+        <h2 className="text-lg font-bold">
+          {wait.answered
+            ? `${driver} is at your door`
+            : `${driver} is at your door and can’t reach you`}
+        </h2>
+        <p className="mt-1 text-sm">
+          {wait.answered
+            ? `${driver} has your message. Please go and meet them.`
+            : over
+              ? `The time to answer is up, so ${driver} may leave your food at the door.`
+              : `Please answer or message by ${timeOf(wait.until)}. After that ${driver} may leave your food at the door.`}
+        </p>
+      </div>
+      {over || wait.answered ? null : (
+        <p className="mt-2 text-2xl font-bold tabular-nums" aria-hidden>
+          {countdown(wait.until, now)}
+        </p>
+      )}
+      <a href="#messages" className={buttonClass("primary", "md", "mt-4")}>
+        Message {driver}
+      </a>
+    </Card>
+  );
+}
+
 function Chat({ orderId, driver }: { orderId: string; driver: string }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -95,7 +145,7 @@ function Chat({ orderId, driver }: { orderId: string; driver: string }) {
   const open = thread.data?.open ?? false;
 
   return (
-    <Card>
+    <Card id="messages">
       <h2 className="text-lg font-bold">Messages with {driver}</h2>
       <ol
         ref={list}
@@ -179,17 +229,22 @@ function OrderView({ id }: { id: string }) {
     trpc.order.byId.queryOptions(
       { id },
       {
-        // Keep the page live until the order is finished.
-        refetchInterval: (query) =>
-          ["delivered", "rejected", "cancelled"].includes(
-            query.state.data?.status ?? "",
+        // Keep the page live until the order is finished, and while a
+        // report is waiting for an answer.
+        refetchInterval: (query) => {
+          const now = query.state.data;
+          if (now?.problems.some((p) => p.status === "open")) return 15_000;
+          return ["delivered", "failed", "rejected", "cancelled"].includes(
+            now?.status ?? "",
           )
             ? false
-            : 4000,
+            : 4000;
+        },
         retry: false,
       },
     ),
   );
+  const [reporting, setReporting] = useState(false);
   const o = q.data;
   if (q.isLoading) {
     return <p className="text-muted-foreground text-sm">Loading your order…</p>;
@@ -204,7 +259,8 @@ function OrderView({ id }: { id: string }) {
     );
   }
 
-  const stopped = o.status === "rejected" || o.status === "cancelled";
+  const failed = o.status === "failed";
+  const stopped = failed || o.status === "rejected" || o.status === "cancelled";
   const t = o.totals;
   const driver = o.delivery?.courierFirstName ?? "your driver";
   const hadChat = o.chat.open || o.chat.unread > 0;
@@ -225,11 +281,15 @@ function OrderView({ id }: { id: string }) {
   const headline = stopped
     ? o.status === "rejected"
       ? `${o.restaurant.name} couldn’t take this order`
-      : "This order was cancelled"
+      : failed
+        ? "We couldn’t deliver this order"
+        : "This order was cancelled"
     : o.status === "delivered"
-      ? "Delivered. Enjoy!"
+      ? o.delivery?.leftAtDoor
+        ? "Your food is at the door"
+        : "Delivered. Enjoy!"
       : o.status === "picked_up"
-        ? `${o.delivery?.courierFirstName ?? "Your driver"} is on the way`
+        ? `${o.delivery?.courierFirstName ?? "Your driver"} is ${o.delivery?.doorWait ? "at your door" : "on the way"}`
         : o.status === "placed"
           ? `Waiting for ${o.restaurant.name} to accept`
           : `${o.restaurant.name} is preparing your order`;
@@ -249,6 +309,28 @@ function OrderView({ id }: { id: string }) {
           ) : null}
         </div>
 
+        {o.delivery?.doorWait ? (
+          <DoorWait
+            driver={o.delivery.courierFirstName ?? "Your driver"}
+            wait={o.delivery.doorWait}
+          />
+        ) : null}
+        {o.delayMinutes ? (
+          <Notice tone="amber">
+            <strong>
+              {o.restaurant.name} needs about {o.delayMinutes} more minutes.
+            </strong>{" "}
+            Your food should be ready around {timeOf(o.estimatedReadyAt)}, and
+            then it comes to you.
+          </Notice>
+        ) : null}
+        {o.delivery?.leftAtDoor ? (
+          <Notice tone="amber">
+            {o.delivery.courierFirstName ?? "Your driver"} couldn’t reach you,
+            so your food was left at the door at{" "}
+            {timeOf(o.delivery.deliveredAt)}.
+          </Notice>
+        ) : null}
         {o.noDriverNotice && !stopped ? (
           <Card className="border-warn-foreground/30 bg-warn">
             <h2 className="text-warn-foreground text-lg font-bold">
@@ -309,7 +391,28 @@ function OrderView({ id }: { id: string }) {
           </Notice>
         ) : null}
 
-        {stopped ? (
+        {failed ? (
+          <Notice tone="red">
+            <p className="font-semibold">
+              {failedText(
+                o.delivery?.failReason ?? null,
+                o.delivery?.courierFirstName ?? "Your driver",
+                stopNote,
+              )}
+            </p>
+            <p className="mt-1">
+              We’re sorry. You get everything back: you were not charged, and
+              the hold of {formatCents(t.holdCents)} on your card was released.
+              There is nothing you need to do.
+            </p>
+            <Link
+              href={`/r/${o.restaurant.slug}`}
+              className="mt-2 inline-block font-semibold underline"
+            >
+              Order again from {o.restaurant.name}
+            </Link>
+          </Notice>
+        ) : stopped ? (
           <Notice tone="red">
             {stopNote === NO_ANSWER_REASON
               ? `${stopNote} `
@@ -384,6 +487,28 @@ function OrderView({ id }: { id: string }) {
             }
             pickedUp={o.delivery.status === "picked_up"}
           />
+        ) : null}
+
+        <ProblemReports problems={o.problems} />
+        {o.canReportProblem ? (
+          <Card className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold">
+                {o.problems.length > 0
+                  ? "Is something else wrong?"
+                  : "Was something wrong?"}
+              </h2>
+              <p className="text-muted-foreground mt-1 text-sm">
+                Tell us within 48 hours of delivery and we’ll look at it.
+              </p>
+            </div>
+            <Button variant="ghost" onClick={() => setReporting(true)}>
+              Report a problem
+            </Button>
+          </Card>
+        ) : null}
+        {reporting ? (
+          <ReportProblem order={o} onClose={() => setReporting(false)} />
         ) : null}
 
         {hadChat ? <Chat orderId={o.id} driver={driver} /> : null}
@@ -477,6 +602,22 @@ function OrderView({ id }: { id: string }) {
                 {formatCents(t.settled ? t.totalCents : t.holdCents)}
               </dd>
             </div>
+            {t.refundedCents > 0 ? (
+              <>
+                <div className="flex justify-between">
+                  <dt>Refunded to your card</dt>
+                  <dd className="tabular-nums">
+                    {formatCents(-t.refundedCents)}
+                  </dd>
+                </div>
+                <div className="flex justify-between text-base font-bold">
+                  <dt>You paid in the end</dt>
+                  <dd className="tabular-nums">
+                    {formatCents(t.totalCents - t.refundedCents)}
+                  </dd>
+                </div>
+              </>
+            ) : null}
           </dl>
           {t.settled && t.holdCents > t.totalCents ? (
             <p className="text-muted-foreground mt-2 text-xs">

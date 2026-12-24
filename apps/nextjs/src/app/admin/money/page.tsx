@@ -111,6 +111,31 @@ function MoneyView() {
   }
   const share = (cents: number) =>
     m.chargedCents > 0 ? `${Math.round((cents / m.chargedCents) * 100)}%` : "";
+  const refunded = m.refunds.restaurantCents + m.refunds.operatorCents;
+  const wentWrong = (
+    [
+      [
+        `${m.failed.count} failed ${m.failed.count === 1 ? "delivery" : "deliveries"}`,
+        "OpenDash paid the driver for the trip and the restaurant for the food. The customer paid nothing.",
+        m.failed.cents,
+      ],
+      [
+        "Refunds OpenDash paid for",
+        "Taken from the operator’s share.",
+        m.refunds.operatorCents,
+      ],
+      [
+        "Refunds restaurants paid for",
+        "For missing or wrong food. Taken from what they are owed.",
+        m.refunds.restaurantCents,
+      ],
+      [
+        "Orders restaurants cancelled late",
+        "Paid to drivers who had accepted. Taken from what the restaurants are owed.",
+        m.cancellationPayCents,
+      ],
+    ] as const
+  ).filter(([, , cents]) => cents > 0);
   const split = [
     ["Restaurants", m.restaurantCents],
     ["Drivers, pay and tips", m.courierCents],
@@ -127,6 +152,9 @@ function MoneyView() {
           were charged {formatCents(m.chargedCents)}, and{" "}
           {formatCents(m.notChargedCents)} of quoted delivery prices was never
           charged because drivers earned less than the quote.
+          {refunded > 0
+            ? ` ${formatCents(refunded)} of refunds has already been taken off what customers were charged.`
+            : ""}
         </p>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {split.map(([label, cents]) => (
@@ -143,16 +171,39 @@ function MoneyView() {
           <div className="mt-4">
             <Notice tone="amber">
               The operator is {formatCents(-m.operatorCents)} out of pocket.
-              That happens when a driver’s hourly minimum came to more than the
-              delivery price the customer was quoted.
+              That happens when OpenDash covers a refund or a failed delivery,
+              or when a driver’s hourly minimum came to more than the delivery
+              price the customer was quoted.
             </Notice>
+          </div>
+        ) : null}
+        {wentWrong.length > 0 ? (
+          <div className="mt-6">
+            <h3 className="font-bold">When things went wrong</h3>
+            <p className="text-muted-foreground mt-1 text-sm">
+              Already counted in the amounts above.
+            </p>
+            <ul className="mt-3 flex flex-col divide-y rounded-xl border">
+              {wentWrong.map(([label, hint, cents]) => (
+                <li key={label} className="flex gap-4 px-4 py-3 text-sm">
+                  <span className="flex-1">
+                    <span className="font-semibold">{label}</span>
+                    <span className="text-muted-foreground block text-xs">
+                      {hint}
+                    </span>
+                  </span>
+                  <span className="tabular-nums">{formatCents(cents)}</span>
+                </li>
+              ))}
+            </ul>
           </div>
         ) : null}
       </section>
       <Notice tone="amber">
         Test payments are on, so no money has moved. “Mark paid” records a
-        payout you made yourself. “Owed” counts every delivered order that has
-        not been marked paid, however old.
+        payout you made yourself. “Owed” counts every finished order that has
+        not been marked paid, however old. An amount below zero comes off the
+        next payout.
       </Notice>
       <Owed
         title="Restaurants"

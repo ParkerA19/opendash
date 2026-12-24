@@ -6,12 +6,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { and, eq } from "@opendash/db";
+import { and, eq, inArray } from "@opendash/db";
 import { db } from "@opendash/db/client";
 import {
   courierProfile,
   delivery,
   deliveryOffer,
+  ledgerEntry,
   menuItem,
   message,
   order,
@@ -804,6 +805,410 @@ void test("marking paid covers exactly what the money page shows", async () => {
   assert.equal((await mine())?.owedCents, before.owedCents);
   await pay(before.owedCents);
   assert.equal((await mine())?.owedCents, 0);
+});
+
+/** An order Sam has accepted, and picked up unless told otherwise. */
+async function withSam({ pickUp = true } = {}) {
+  await everyoneOffline();
+  await db
+    .update(delivery)
+    .set({ status: "failed" })
+    .where(
+      and(
+        eq(delivery.courierId, "seed-courier"),
+        inArray(delivery.status, ["claimed", "picked_up"]),
+      ),
+    );
+  const { placed, menu } = await placeOrder();
+  await staff.kitchen.accept({ orderId: placed.id, readyInMinutes: 30 });
+  const [job] = await db
+    .update(delivery)
+    .set({ openToAllAt: new Date(Date.now() - 1000) })
+    .where(eq(delivery.orderId, placed.id))
+    .returning();
+  assert.ok(job);
+  await sam.courier.setOnline({ online: true });
+  await sam.courier.claim({ deliveryId: job.id });
+  if (pickUp) {
+    await sam.courier.markPickedUp({
+      deliveryId: job.id,
+      orderNumber: placed.number,
+    });
+  }
+  return {
+    orderId: placed.id,
+    number: placed.number,
+    deliveryId: job.id,
+    restaurantId: menu.id,
+    payCents: job.basePayCents,
+    read: () => customer.order.byId({ id: placed.id }),
+  };
+}
+
+/** An order's ledger as "who reason" and cents, and what it adds up to. */
+async function ledgerOf(orderId: string) {
+  const rows = await db.query.ledgerEntry.findMany({
+    where: eq(ledgerEntry.orderId, orderId),
+  });
+  return {
+    sum: rows.reduce((s, l) => s + l.amountCents, 0),
+    of: (type: string, reason: string) =>
+      rows
+        .filter((l) => l.recipientType === type && l.reason === reason)
+        .reduce((s, l) => s + l.amountCents, 0),
+  };
+}
+
+const owedTo = async (type: "couriers" | "restaurants", id: string) =>
+  (await admin.admin.money())[type].find((r) => r.id === id)?.owedCents ?? 0;
+
+void test("a customer who doesn't answer gets 5 minutes, then the food stays at the door", async () => {
+  const { orderId, deliveryId, read } = await withSam();
+  await assert.rejects(sam.courier.leaveAtDoor({ deliveryId }), /5 minutes/);
+  await assert.rejects(alex.courier.startDoorWait({ deliveryId }));
+  await sam.courier.startDoorWait({ deliveryId });
+  await assert.rejects(sam.courier.leaveAtDoor({ deliveryId }), /5 minutes/);
+
+  let wait = (await read()).delivery?.doorWait;
+  assert.ok(wait);
+  assert.equal(wait.answered, false);
+  const left = wait.until.getTime() - Date.now();
+  assert.ok(left > 4 * 60 * 1000 && left <= 5 * 60 * 1000 + 1000);
+  // Pressing it again does not start the time over.
+  await sam.courier.startDoorWait({ deliveryId });
+  assert.deepEqual((await read()).delivery?.doorWait?.until, wait.until);
+  const row = (await admin.admin.overview()).orders.find(
+    (o) => o.id === orderId,
+  );
+  assert.equal(row?.trouble, "door_wait");
+
+  await customer.chat.send({ orderId, body: "Coming down" });
+  assert.equal((await sam.courier.active())?.doorWait?.answered, true);
+
+  await db
+    .update(delivery)
+    .set({ doorWaitStartedAt: new Date(Date.now() - 6 * 60 * 1000) })
+    .where(eq(delivery.id, deliveryId));
+  await sam.courier.leaveAtDoor({ deliveryId });
+  const o = await read();
+  wait = o.delivery?.doorWait;
+  assert.equal(wait, null);
+  assert.equal(o.status, "delivered");
+  assert.equal(o.delivery?.leftAtDoor, true);
+  assert.equal(o.totals.settled, true);
+  assert.equal((await ledgerOf(orderId)).sum, o.totals.totalCents);
+});
+
+void test("a failed delivery costs the customer nothing and still pays the driver", async () => {
+  const { orderId, number, deliveryId, restaurantId, payCents, read } =
+    await withSam();
+  const before = {
+    money: await admin.admin.money(),
+    sam: await owedTo("couriers", "seed-courier"),
+    luna: await owedTo("restaurants", restaurantId),
+    today: (await sam.courier.home()).today,
+  };
+  await assert.rejects(
+    alex.courier.cantDeliver({ deliveryId, reason: "food_issue" }),
+  );
+  const result = await sam.courier.cantDeliver({
+    deliveryId,
+    reason: "driver_issue",
+  });
+  assert.equal(result.payCents, payCents);
+
+  const o = await read();
+  assert.equal(o.status, "failed");
+  assert.equal(o.refunded, true);
+  assert.equal(o.totals.settled, false);
+  assert.equal(o.ledger, null);
+  assert.equal(o.delivery?.failReason, "driver_issue");
+
+  // The customer paid nothing, so the operator's cost cancels the rest out.
+  const ledger = await ledgerOf(orderId);
+  assert.equal(ledger.sum, 0);
+  assert.equal(ledger.of("courier", "delivery_fee"), payCents);
+  assert.equal(ledger.of("courier", "tip"), 0);
+  assert.equal(ledger.of("restaurant", "food"), 2300);
+  assert.equal(ledger.of("coop", "failed_delivery"), -(2300 + payCents));
+
+  const money = await admin.admin.money();
+  assert.equal(money.chargedCents, before.money.chargedCents);
+  assert.equal(money.failed.count, before.money.failed.count + 1);
+  assert.equal(money.failed.cents, before.money.failed.cents + 2300 + payCents);
+  assert.equal(await owedTo("couriers", "seed-courier"), before.sam + payCents);
+  assert.equal(await owedTo("restaurants", restaurantId), before.luna + 2300);
+
+  // The driver sees what happened, is paid for it and is not sent the next one.
+  const home = await sam.courier.home();
+  assert.equal(home.state, "offline");
+  assert.equal(home.activeDeliveryId, null);
+  assert.equal(home.ended?.orderNumber, number);
+  assert.equal(home.ended.outcome, "failed");
+  assert.equal(home.today.payCents, before.today.payCents + payCents);
+  assert.equal(home.today.deliveries, before.today.deliveries);
+
+  const trouble = async () =>
+    (await admin.admin.overview()).orders.find((x) => x.id === orderId)
+      ?.trouble;
+  assert.equal(await trouble(), "failed");
+  await admin.admin.clearTrouble({ orderId });
+  assert.equal(await trouble(), null);
+  await assert.rejects(admin.admin.markDelivered({ orderId }));
+});
+
+void test("the operator can finish or fail a picked-up order", async () => {
+  const first = await withSam();
+  await admin.admin.markDelivered({ orderId: first.orderId });
+  const done = await first.read();
+  assert.equal(done.status, "delivered");
+  assert.equal((await ledgerOf(first.orderId)).sum, done.totals.totalCents);
+  const home = await sam.courier.home();
+  assert.equal(home.state, "available");
+  assert.equal(home.ended?.outcome, "delivered");
+
+  const second = await withSam();
+  await assert.rejects(
+    customer.admin.failDelivery({ orderId: second.orderId, reason: "x y" }),
+  );
+  await admin.admin.failDelivery({
+    orderId: second.orderId,
+    reason: "The driver had an accident",
+  });
+  const failed = await second.read();
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.refunded, true);
+  assert.equal((await ledgerOf(second.orderId)).sum, 0);
+  assert.equal(
+    (await sam.courier.home()).ended?.reason,
+    "The driver had an accident",
+  );
+});
+
+void test("a reported problem is refunded in part and the money still adds up", async () => {
+  const { orderId, deliveryId, restaurantId, read } = await withSam();
+  const report = (
+    items: { orderItemId: string; quantity: number }[],
+    from = customer,
+  ) => from.order.reportProblem({ orderId, kind: "missing_items", items });
+  let o = await read();
+  const taco = o.items.find((i) => i.name === "Carnitas taco");
+  assert.ok(taco);
+  const one = [{ orderItemId: taco.id, quantity: 1 }];
+  assert.equal(o.canReportProblem, false);
+  await assert.rejects(report(one), /once the order is delivered/);
+  await sam.courier.markDelivered({ deliveryId });
+  o = await read();
+  assert.equal(o.canReportProblem, true);
+
+  await assert.rejects(report([]), /Pick the items/);
+  await assert.rejects(report([{ orderItemId: taco.id, quantity: 3 }]));
+  await assert.rejects(report(one, alex));
+  await report(one);
+  await assert.rejects(report(one), /already reported/);
+  o = await read();
+  assert.equal(o.canReportProblem, false);
+  assert.equal(o.problems[0]?.status, "open");
+  // The driver is not shown what the customer said.
+  assert.deepEqual((await sam.order.byId({ id: orderId })).problems, []);
+
+  const problem = (await admin.admin.problems()).find(
+    (p) => p.order.id === orderId,
+  );
+  assert.ok(problem);
+  assert.equal(problem.itemsCents, 450);
+  assert.equal(problem.refundableCents, o.totals.totalCents);
+  assert.equal(problem.order.driverName, "Sam Okafor");
+  const refund = (
+    problemId: string,
+    amountCents: number,
+    paidBy: "restaurant" | "operator",
+  ) =>
+    admin.admin.refundProblem({
+      problemId,
+      amountCents,
+      paidBy,
+      reply: "Sorry about that.",
+    });
+  await assert.rejects(
+    refund(problem.id, o.totals.totalCents + 1, "restaurant"),
+    /at most/,
+  );
+  // The refused refund left the report open.
+  assert.equal((await read()).problems[0]?.status, "open");
+
+  const salesBefore = await staff.kitchen.sales({ restaurantId });
+  const moneyBefore = await admin.admin.money();
+  const before = await ledgerOf(orderId);
+  await refund(problem.id, 450, "restaurant");
+  await assert.rejects(refund(problem.id, 450, "restaurant"), /already/);
+  o = await read();
+  assert.equal(o.totals.refundedCents, 450);
+  assert.equal(o.problems[0]?.status, "refunded");
+  assert.equal(o.problems[0].reply, "Sorry about that.");
+  assert.equal(o.ledger?.restaurantCents, 2300 - 450);
+  let after = await ledgerOf(orderId);
+  assert.equal(after.sum, o.totals.totalCents - 450);
+
+  const sales = await staff.kitchen.sales({ restaurantId });
+  assert.equal(sales.today.refundCents, salesBefore.today.refundCents + 450);
+  assert.equal(sales.today.keptCents, salesBefore.today.keptCents - 450);
+  assert.equal(
+    sales.orders.find((x) => x.id === orderId)?.problems[0]?.items[0]?.name,
+    "Carnitas taco",
+  );
+  let money = await admin.admin.money();
+  assert.equal(money.chargedCents, moneyBefore.chargedCents - 450);
+  assert.equal(
+    money.refunds.restaurantCents,
+    moneyBefore.refunds.restaurantCents + 450,
+  );
+
+  // A second report, for the rest. The restaurant covers no more than the
+  // food, and the driver's pay and tip stay as they were.
+  await customer.order.reportProblem({ orderId, kind: "never_arrived" });
+  const second = (await admin.admin.problems()).find(
+    (p) => p.order.id === orderId && p.status === "open",
+  );
+  assert.ok(second);
+  assert.equal(second.refundableCents, o.totals.totalCents - 450);
+  await assert.rejects(
+    refund(second.id, o.totals.totalCents, "restaurant"),
+    /at most/,
+  );
+  await refund(second.id, second.refundableCents, "restaurant");
+  after = await ledgerOf(orderId);
+  assert.equal(after.sum, 0);
+  assert.equal(after.of("restaurant", "refund"), -2300);
+  assert.equal(after.of("courier", "tip"), before.of("courier", "tip"));
+  assert.equal(
+    after.of("courier", "delivery_fee"),
+    before.of("courier", "delivery_fee"),
+  );
+  money = await admin.admin.money();
+  assert.equal(
+    money.restaurantCents +
+      money.courierCents +
+      money.processorCents +
+      money.operatorCents,
+    money.chargedCents,
+  );
+});
+
+void test("a report can be closed with a reply, and only for 48 hours", async () => {
+  const { orderId, deliveryId, read } = await withSam();
+  await sam.courier.markDelivered({ deliveryId });
+  await assert.rejects(
+    customer.order.reportProblem({ orderId, kind: "other" }),
+    /Tell us what was wrong/,
+  );
+  const { id } = await customer.order.reportProblem({
+    orderId,
+    kind: "other",
+    note: "The bag was open",
+  });
+  await admin.admin.closeProblem({ problemId: id, reply: "We told them." });
+  let o = await read();
+  assert.equal(o.problems[0]?.status, "closed");
+  assert.equal(o.problems[0].reply, "We told them.");
+  assert.equal(o.totals.refundedCents, 0);
+  await db
+    .update(delivery)
+    .set({ deliveredAt: new Date(Date.now() - 49 * 60 * 60 * 1000) })
+    .where(eq(delivery.id, deliveryId));
+  o = await read();
+  assert.equal(o.canReportProblem, false);
+  await assert.rejects(
+    customer.order.reportProblem({ orderId, kind: "never_arrived" }),
+    /48 hours/,
+  );
+});
+
+void test("a kitchen that needs more time tells the customer and the driver", async () => {
+  const { orderId, deliveryId, number, read } = await withSam({
+    pickUp: false,
+  });
+  const before = (await read()).estimatedReadyAt;
+  assert.ok(before);
+  await assert.rejects(sam.kitchen.needMoreTime({ orderId, minutes: 10 }));
+  await staff.kitchen.needMoreTime({ orderId, minutes: 10 });
+  const o = await read();
+  assert.equal(o.delayMinutes, 10);
+  assert.equal(
+    o.estimatedReadyAt?.getTime(),
+    before.getTime() + 10 * 60 * 1000,
+  );
+  const active = await sam.courier.active();
+  assert.equal(active?.delayMinutes, 10);
+  assert.deepEqual(active.estimatedReadyAt, o.estimatedReadyAt);
+
+  // Already late: the new time counts from now.
+  await db
+    .update(order)
+    .set({ estimatedReadyAt: new Date(Date.now() - 20 * 60 * 1000) })
+    .where(eq(order.id, orderId));
+  const { readyAt } = await staff.kitchen.needMoreTime({ orderId, minutes: 5 });
+  assert.ok(Math.abs(readyAt.getTime() - Date.now() - 5 * 60 * 1000) < 5000);
+
+  await sam.courier.markPickedUp({ deliveryId, orderNumber: number });
+  assert.equal((await read()).delayMinutes, null);
+  await assert.rejects(
+    staff.kitchen.needMoreTime({ orderId, minutes: 5 }),
+    /being prepared/,
+  );
+  await assert.rejects(
+    staff.kitchen.cancelAccepted({ orderId, reason: "too_busy" }),
+    /picked up/,
+  );
+});
+
+void test("a kitchen that cancels after accepting refunds the customer and pays the driver", async () => {
+  const { orderId, restaurantId, number, read } = await withSam({
+    pickUp: false,
+  });
+  const board = await staff.kitchen.board({ restaurantId });
+  const payCents = board.restaurant.cancellationPayCents;
+  assert.equal(payCents, 300);
+  const samBefore = await owedTo("couriers", "seed-courier");
+  const lunaBefore = await owedTo("restaurants", restaurantId);
+  await staff.kitchen.cancelAccepted({ orderId, reason: "out_of_ingredient" });
+
+  const o = await read();
+  assert.equal(o.status, "cancelled");
+  assert.equal(o.refunded, true);
+  assert.equal(o.ledger, null);
+  assert.ok(
+    o.events.some((e) => e.note === "Luna's Kitchen ran out of an ingredient"),
+  );
+  const ledger = await ledgerOf(orderId);
+  assert.equal(ledger.sum, 0);
+  assert.equal(ledger.of("courier", "cancellation_pay"), payCents);
+  assert.equal(ledger.of("restaurant", "cancellation_pay"), -payCents);
+  assert.equal(await owedTo("couriers", "seed-courier"), samBefore + payCents);
+  assert.equal(
+    await owedTo("restaurants", restaurantId),
+    lunaBefore - payCents,
+  );
+  const home = await sam.courier.home();
+  assert.equal(home.state, "available");
+  assert.equal(home.ended?.orderNumber, number);
+  assert.equal(home.ended.outcome, "cancelled");
+  assert.equal(home.ended.payCents, payCents);
+  const sales = await staff.kitchen.sales({ restaurantId });
+  assert.equal(
+    sales.orders.find((x) => x.id === orderId)?.cancelledCents,
+    payCents,
+  );
+
+  // With no driver yet, nobody is owed anything.
+  await everyoneOffline();
+  const { placed } = await placeOrder();
+  await staff.kitchen.accept({ orderId: placed.id, readyInMinutes: 30 });
+  await staff.kitchen.cancelAccepted({ orderId: placed.id, reason: "closing" });
+  assert.equal(
+    await db.$count(ledgerEntry, eq(ledgerEntry.orderId, placed.id)),
+    0,
+  );
 });
 
 void test("typed tips and errors read as plain sentences", () => {

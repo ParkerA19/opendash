@@ -10,7 +10,13 @@ import {
 } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
-import { errorText, formatCents, VEHICLE_LABEL } from "@opendash/validators";
+import {
+  countdown,
+  DOOR_WAIT_MINUTES,
+  errorText,
+  formatCents,
+  VEHICLE_LABEL,
+} from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, trpc } from "~/utils/api";
@@ -30,12 +36,17 @@ import {
   Field,
   Muted,
   Notice,
+  OptionRow,
   Row,
   Screen,
   scrollContent,
   Sheet,
+  SheetError,
+  SheetText,
+  SheetTitle,
   Spinner,
   timeOf,
+  useNow,
 } from "./ui";
 
 type Me = NonNullable<RouterOutputs["me"]["get"]>;
@@ -206,7 +217,43 @@ function OpenDelivery({ job }: { job: Job }) {
   );
 }
 
+/** Says what became of a delivery that ended before they delivered it. */
+function EndedCard({
+  ended: e,
+  onClose,
+}: {
+  ended: NonNullable<Home["ended"]>;
+  onClose: () => void;
+}) {
+  const why = e.reason?.replace(/[.!?]+$/, "");
+  const paid = formatCents(e.payCents);
+  return (
+    <Card className="gap-3">
+      <Text className="text-foreground text-lg font-bold">
+        {e.outcome === "delivered"
+          ? `Order #${e.orderNumber} is done`
+          : e.outcome === "cancelled"
+            ? `Order #${e.orderNumber} was cancelled`
+            : `Order #${e.orderNumber} was not delivered`}
+      </Text>
+      <Body>
+        {e.outcome === "delivered"
+          ? `OpenDash marked it delivered for you. You earned ${paid}.`
+          : e.outcome === "cancelled"
+            ? `${why ? `${why}. ` : ""}You don’t need to go there. ${
+                e.payCents > 0
+                  ? `You are paid ${paid} because you had already accepted.`
+                  : ""
+              }`
+            : `${why ? `OpenDash ended it: ${why}. ` : ""}The customer has been told and refunded. You are still paid ${paid} for the trip. OpenDash may call you about the food.`}
+      </Body>
+      <Button label="OK" variant="ghost" className="h-12" onPress={onClose} />
+    </Card>
+  );
+}
+
 function Deliveries({ home }: { home: Home }) {
+  const [closed, setClosed] = useState<string | null>(null);
   const setOnline = useMutation(
     trpc.courier.setOnline.mutationOptions(mutationDefaults),
   );
@@ -223,6 +270,13 @@ function Deliveries({ home }: { home: Home }) {
         />
       }
     >
+      {home.ended && home.ended.id !== closed ? (
+        <EndedCard
+          ended={home.ended}
+          onClose={() => setClosed(home.ended?.id ?? null)}
+        />
+      ) : null}
+
       <Card className="flex-row items-center justify-between">
         <View className="flex-1 gap-0.5">
           <Text className="text-foreground text-lg font-bold">
@@ -396,6 +450,203 @@ function PickupCheck({ job, onClose }: { job: Active; onClose: () => void }) {
   );
 }
 
+/** The wait at the door: how long is left and what the driver may do then. */
+function DoorWaitCard({
+  job,
+  wait,
+  onChat,
+}: {
+  job: Active;
+  wait: NonNullable<Active["doorWait"]>;
+  onChat: () => void;
+}) {
+  const leave = useMutation(
+    trpc.courier.leaveAtDoor.mutationOptions(mutationDefaults),
+  );
+  const now = useNow();
+  const over = now >= wait.until.getTime();
+  const customer = job.dropoff.name.split(" ")[0] ?? "the customer";
+  const phone = job.dropoff.phone;
+  return (
+    <Card className="gap-3">
+      <View className="flex-row items-center justify-between gap-3">
+        <Text className="text-foreground flex-1 text-lg font-bold">
+          {wait.answered
+            ? `${customer} wrote back`
+            : over
+              ? "You can leave it now"
+              : `Waiting for ${customer}`}
+        </Text>
+        {over ? null : (
+          <Text
+            accessibilityLabel={`${countdown(wait.until, now)} left`}
+            className="text-foreground text-2xl font-bold"
+          >
+            {countdown(wait.until, now)}
+          </Text>
+        )}
+      </View>
+      <Body>
+        {wait.answered
+          ? `Read the message, then hand over the food and mark it delivered.${over ? " If nobody comes, you can leave it at the door." : ""}`
+          : over
+            ? `${customer} didn’t answer. Put the food by the door, out of the way. It counts as delivered and you are paid in full.`
+            : `We told ${customer} you are at the door. Try calling too. When the time is up you can leave the food at the door.`}
+      </Body>
+      <View className="flex-row gap-2">
+        <Button
+          label={job.unread > 0 ? `Message · ${job.unread} new` : "Message"}
+          variant={wait.answered && job.unread > 0 ? "primary" : "ghost"}
+          className="h-12 flex-1"
+          onPress={onChat}
+        />
+        {phone ? (
+          <Button
+            label="Call"
+            variant="ghost"
+            className="h-12 flex-1"
+            onPress={() => void Linking.openURL(`tel:${phone}`)}
+          />
+        ) : null}
+      </View>
+      {over ? (
+        <Button
+          label="Leave it at the door"
+          variant={wait.answered ? "ghost" : "primary"}
+          busy={leave.isPending}
+          onPress={() => leave.mutate({ deliveryId: job.id })}
+        />
+      ) : null}
+    </Card>
+  );
+}
+
+const CANT_DELIVER = {
+  driver_issue: {
+    label: "I can’t finish this delivery",
+    hint: "Your bike broke, or there was an accident",
+    next: "If anyone is hurt, call 911 first. You go offline so you aren’t sent another delivery. Go online again when you’re ready.",
+  },
+  food_issue: {
+    label: "Something happened to the food",
+    hint: "It spilled, got damaged or went missing",
+    next: "You stay online for the next delivery.",
+  },
+} as const;
+
+/** What to do when the food can't be handed over. */
+function CantDeliver({
+  job,
+  onChat,
+  onClose,
+}: {
+  job: Active;
+  onChat: () => void;
+  onClose: () => void;
+}) {
+  const [step, setStep] = useState<
+    "choose" | "no_answer" | keyof typeof CANT_DELIVER
+  >("choose");
+  const options = {
+    onSuccess: () => {
+      onClose();
+      void refreshCourier();
+    },
+    onError: () => void refreshCourier(),
+  };
+  const wait = useMutation(trpc.courier.startDoorWait.mutationOptions(options));
+  const fail = useMutation(trpc.courier.cantDeliver.mutationOptions(options));
+  const customer = job.dropoff.name.split(" ")[0] ?? "the customer";
+  const phone = job.dropoff.phone;
+  const error = wait.error ?? fail.error;
+
+  return (
+    <Sheet onClose={onClose}>
+      <ScrollView contentContainerStyle={{ gap: 14, padding: 20 }}>
+        {step === "choose" ? (
+          <>
+            <SheetTitle>What’s wrong?</SheetTitle>
+            {job.doorWait ? null : (
+              <OptionRow
+                label="Customer isn’t answering"
+                hint="You’re at the door and nobody comes"
+                onPress={() => setStep("no_answer")}
+              />
+            )}
+            {(["driver_issue", "food_issue"] as const).map((key) => (
+              <OptionRow
+                key={key}
+                label={CANT_DELIVER[key].label}
+                hint={CANT_DELIVER[key].hint}
+                onPress={() => setStep(key)}
+              />
+            ))}
+          </>
+        ) : step === "no_answer" ? (
+          <>
+            <SheetTitle>{`Try to reach ${customer} first`}</SheetTitle>
+            <SheetText>
+              Send a message or call. People often just miss the bell.
+            </SheetText>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <Button
+                label="Message"
+                variant="ghost"
+                className="h-12 flex-1"
+                onPress={() => {
+                  onClose();
+                  onChat();
+                }}
+              />
+              {phone ? (
+                <Button
+                  label="Call"
+                  variant="ghost"
+                  className="h-12 flex-1"
+                  onPress={() => void Linking.openURL(`tel:${phone}`)}
+                />
+              ) : null}
+            </View>
+            <SheetText>
+              {`Still no answer? Start a ${DOOR_WAIT_MINUTES}-minute wait at the door. We tell ${customer} you’re there. When the time is up you can leave the food, and it counts as delivered.`}
+            </SheetText>
+            {error ? <SheetError>{errorText(error)}</SheetError> : null}
+            <Button
+              label={`Start the ${DOOR_WAIT_MINUTES}-minute wait`}
+              busy={wait.isPending}
+              onPress={() => wait.mutate({ deliveryId: job.id })}
+            />
+          </>
+        ) : (
+          <>
+            <SheetTitle>{CANT_DELIVER[step].label}</SheetTitle>
+            <SheetText>
+              {`This ends the delivery and can’t be undone. ${customer} is told and refunded in full, and OpenDash is alerted.`}
+            </SheetText>
+            <SheetText>
+              {`You are still paid ${formatCents(job.basePayCents)} or more for the trip.${job.tipCents > 0 ? ` The ${formatCents(job.tipCents)} tip goes back to ${customer}.` : ""}`}
+            </SheetText>
+            <SheetText>{CANT_DELIVER[step].next}</SheetText>
+            {error ? <SheetError>{errorText(error)}</SheetError> : null}
+            <Button
+              label="End this delivery"
+              busy={fail.isPending}
+              onPress={() => fail.mutate({ deliveryId: job.id, reason: step })}
+            />
+            <Button
+              label="Go back"
+              variant="quiet"
+              className="h-11"
+              disabled={fail.isPending}
+              onPress={() => setStep("choose")}
+            />
+          </>
+        )}
+      </ScrollView>
+    </Sheet>
+  );
+}
+
 function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
   const arrived = useMutation(
     trpc.courier.markArrived.mutationOptions(mutationDefaults),
@@ -407,6 +658,7 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
     trpc.courier.release.mutationOptions(mutationDefaults),
   );
   const [checking, setChecking] = useState(false);
+  const [stuck, setStuck] = useState(false);
   const atPickup = job.status === "claimed";
   const ready = job.orderStatus === "ready";
   const step = atPickup ? (job.arrivedAt ? 2 : 1) : 3;
@@ -456,6 +708,14 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
           </View>
         </View>
 
+        {job.doorWait ? (
+          <DoorWaitCard job={job} wait={job.doorWait} onChat={onChat} />
+        ) : null}
+        {atPickup && job.delayMinutes ? (
+          <Notice>
+            {`${job.pickup.name} needs about ${job.delayMinutes} more minutes. The order should be ready around ${timeOf(job.estimatedReadyAt)}, so there’s no rush.`}
+          </Notice>
+        ) : null}
         {atPickup ? (
           <>
             <Stop
@@ -503,15 +763,17 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
             {map}
           </Stop>
         )}
-        <Button
-          label={
-            job.unread > 0
-              ? `Message ${job.dropoff.name.split(" ")[0]} · ${job.unread} new`
-              : `Message ${job.dropoff.name.split(" ")[0]}`
-          }
-          variant={job.unread > 0 ? "primary" : "ghost"}
-          onPress={onChat}
-        />
+        {job.doorWait ? null : (
+          <Button
+            label={
+              job.unread > 0
+                ? `Message ${job.dropoff.name.split(" ")[0]} · ${job.unread} new`
+                : `Message ${job.dropoff.name.split(" ")[0]}`
+            }
+            variant={job.unread > 0 ? "primary" : "ghost"}
+            onPress={onChat}
+          />
+        )}
       </ScrollView>
 
       <View className="border-border gap-2 border-t px-5 pt-4 pb-2">
@@ -551,15 +813,30 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
             />
           </>
         ) : (
-          <Button
-            label="Mark delivered"
-            busy={delivered.isPending}
-            onPress={() => delivered.mutate({ deliveryId: job.id })}
-          />
+          <>
+            <Button
+              label="Mark delivered"
+              busy={delivered.isPending}
+              onPress={() => delivered.mutate({ deliveryId: job.id })}
+            />
+            <Button
+              label="Can’t deliver?"
+              variant="quiet"
+              className="h-11"
+              onPress={() => setStuck(true)}
+            />
+          </>
         )}
       </View>
       {checking ? (
         <PickupCheck job={job} onClose={() => setChecking(false)} />
+      ) : null}
+      {stuck ? (
+        <CantDeliver
+          job={job}
+          onChat={onChat}
+          onClose={() => setStuck(false)}
+        />
       ) : null}
     </>
   );
@@ -661,14 +938,24 @@ function Earnings() {
               <View>
                 <Body className="font-semibold">{d.pickupName}</Body>
                 <Muted>
-                  {dayOf(d.deliveredAt)} · {timeOf(d.deliveredAt)}
-                  {d.miles ? ` · ${d.miles} mi` : ""}
+                  {dayOf(d.endedAt)} · {timeOf(d.endedAt)}
+                  {d.outcome === "cancelled"
+                    ? " · Cancelled"
+                    : d.outcome === "failed"
+                      ? " · Not delivered"
+                      : d.miles
+                        ? ` · ${d.miles} mi`
+                        : ""}
                 </Muted>
               </View>
               <View className="items-end">
                 <Body className="font-semibold">{formatCents(d.payCents)}</Body>
                 <Muted>
-                  {formatCents(d.basePayCents)} + {formatCents(d.tipCents)} tip
+                  {d.outcome === "delivered"
+                    ? `${formatCents(d.basePayCents)} + ${formatCents(d.tipCents)} tip`
+                    : d.outcome === "cancelled"
+                      ? "Cancellation pay"
+                      : "Trip pay"}
                 </Muted>
               </View>
             </View>

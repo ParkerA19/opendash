@@ -13,25 +13,31 @@ import {
   orderEvent,
   orderItem,
   orderItemOption,
+  orderProblem,
   payment,
   restaurant,
   user,
 } from "@opendash/db/schema";
 import {
+  asksForItems,
   computeTotals,
   deliveryPriceCents,
   estimateTrip,
   formulaPayCents,
   PlaceOrderInput,
+  REPORT_HOURS,
+  ReportProblemInput,
   straightLineMiles,
 } from "@opendash/validators";
 
 import type { DbOrTx } from "../lib/db";
+import { doorWait } from "../lib/door";
 import { PriceChangedError } from "../lib/errors";
 import { moveOrder, refundAndClose } from "../lib/flow";
 import { advanceMatching } from "../lib/matching";
 import { ratesOf, settle, writeLedger } from "../lib/money";
 import { hold } from "../lib/payments";
+import { describeProblem } from "../lib/problems";
 import { autoCancelAt, sweepUnanswered } from "../lib/tick";
 import { takingOrders } from "../lib/time";
 import { protectedProcedure, publicProcedure, roleProcedure } from "../trpc";
@@ -80,6 +86,14 @@ function noAnswerNotice(o: {
   if (o.status !== "placed" || !o.placedAt) return false;
   const since = Math.max(o.placedAt.getTime(), o.keepWaitingAt?.getTime() ?? 0);
   return Date.now() - since >= o.coop.restaurantNoticeSeconds * 1000;
+}
+
+/** Whether it is still soon enough after delivery to report a problem. */
+function inReportWindow(deliveredAt: Date | null | undefined) {
+  return (
+    deliveredAt != null &&
+    Date.now() - deliveredAt.getTime() <= REPORT_HOURS * 60 * 60 * 1000
+  );
 }
 
 /** A map point, or null when either coordinate is missing. */
@@ -435,6 +449,7 @@ export const orderRouter = {
           delivery: { with: { courier: true } },
           ledger: true,
           payments: true,
+          problems: { orderBy: desc(orderProblem.createdAt) },
         },
       });
       if (!o) throw new TRPCError({ code: "NOT_FOUND" });
@@ -494,6 +509,8 @@ export const orderRouter = {
         status: o.status,
         placedAt: o.placedAt,
         estimatedReadyAt: o.estimatedReadyAt,
+        /** Extra minutes the kitchen asked for, while it is still cooking. */
+        delayMinutes: o.status === "accepted" ? o.delayMinutes : null,
         note: o.note,
         customerName: o.customerName,
         customerPhone:
@@ -523,6 +540,8 @@ export const orderRouter = {
           /** The part of the delivery price the customer is not charged. */
           deliveryRefundCents: o.deliveryRefundCents,
           settled: o.settledAt != null,
+          /** Given back since the charge. */
+          refundedCents: o.payments.reduce((s, p) => s + p.refundedCents, 0),
         },
         tripMiles: o.tripMiles,
         waitingForDriver,
@@ -584,13 +603,27 @@ export const orderRouter = {
                   ? driverSpot(profile)
                   : null,
               deliveredAt: o.delivery.deliveredAt,
+              leftAtDoor: o.delivery.leftAtDoor,
+              failReason: o.delivery.failReason,
+              doorWait: await doorWait(ctx.db, o.delivery),
             }
           : null,
+        /** What the customer reported. Not shown to the driver. */
+        problems:
+          isCustomer || isStaff || isAdmin
+            ? o.problems.map((p) => describeProblem(p, o.items))
+            : [],
+        canReportProblem:
+          isCustomer &&
+          o.status === "delivered" &&
+          inReportWindow(o.delivery?.deliveredAt) &&
+          !o.problems.some((p) => p.status === "open"),
         paymentProvider: o.payments[0]?.provider ?? null,
         refunded: o.payments.some((p) => p.status === "refunded"),
-        // Where the money went. Empty once an order is refunded.
+        // Where the customer's money went. Empty when they paid nothing.
         ledger:
-          o.ledger.length > 0
+          o.ledger.length > 0 &&
+          !["failed", "rejected", "cancelled"].includes(o.status)
             ? {
                 restaurantCents: sum("restaurant"),
                 courierCents: sum("courier"),
@@ -652,6 +685,61 @@ export const orderRouter = {
         });
       });
       return { ok: true };
+    }),
+
+  /** The customer says something was wrong with a delivered order. */
+  reportProblem: protectedProcedure
+    .input(ReportProblemInput)
+    .mutation(async ({ ctx, input }) => {
+      const o = await ctx.db.query.order.findFirst({
+        where: and(
+          eq(order.id, input.orderId),
+          eq(order.customerId, ctx.session.user.id),
+        ),
+        with: { items: true, delivery: true },
+      });
+      if (!o) throw new TRPCError({ code: "NOT_FOUND" });
+      if (o.status !== "delivered") {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "You can report a problem once the order is delivered.",
+        });
+      }
+      if (!inReportWindow(o.delivery?.deliveredAt)) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: `Problems can be reported for ${REPORT_HOURS} hours after delivery.`,
+        });
+      }
+      const items = asksForItems(input.kind) ? input.items : [];
+      const seen = new Set<string>();
+      for (const pick of items) {
+        const item = o.items.find((i) => i.id === pick.orderItemId);
+        if (
+          !item ||
+          pick.quantity > item.quantity ||
+          seen.has(pick.orderItemId)
+        ) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Pick only items that were in this order.",
+          });
+        }
+        seen.add(pick.orderItemId);
+      }
+      const [created] = await ctx.db
+        .insert(orderProblem)
+        .values({ orderId: o.id, kind: input.kind, items, note: input.note })
+        .onConflictDoNothing()
+        .returning();
+      if (!created) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message:
+            "You already reported a problem with this order. We will reply here.",
+        });
+      }
+      return { id: created.id };
     }),
 
   /** The customer chooses to keep waiting for a driver or for an answer. */

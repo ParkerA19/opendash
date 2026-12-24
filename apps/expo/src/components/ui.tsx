@@ -124,6 +124,84 @@ export function Sheet({
   );
 }
 
+// Text inside a sheet, colored directly for the same reason.
+
+export function SheetTitle({ children }: { children: React.ReactNode }) {
+  return (
+    <Text
+      accessibilityRole="header"
+      style={{ fontSize: 22, fontWeight: "700", color: colors.ink }}
+    >
+      {children}
+    </Text>
+  );
+}
+
+export function SheetText({ children }: { children: React.ReactNode }) {
+  return <Text style={{ fontSize: 16, color: colors.muted }}>{children}</Text>;
+}
+
+export function SheetError({ children }: { children: string }) {
+  return (
+    <Text accessibilityRole="alert" style={{ color: "#B3261E", fontSize: 16 }}>
+      {children}
+    </Text>
+  );
+}
+
+/**
+ * One full-width choice in a list. Leave out `selected` when pressing it goes
+ * straight to the next step.
+ */
+export function OptionRow({
+  label,
+  hint,
+  selected,
+  role = "radio",
+  onPress,
+}: {
+  label: string;
+  hint?: string;
+  selected?: boolean;
+  role?: "radio" | "checkbox";
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole={selected === undefined ? "button" : role}
+      accessibilityLabel={hint ? `${label}. ${hint}` : label}
+      accessibilityState={
+        selected === undefined ? undefined : { checked: selected }
+      }
+      onPress={onPress}
+      style={{
+        minHeight: 52,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        paddingHorizontal: 16,
+        paddingVertical: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: selected ? colors.green : colors.line,
+        backgroundColor: selected ? colors.tint : "#FFFFFF",
+      }}
+    >
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={{ fontSize: 16, fontWeight: "600", color: colors.ink }}>
+          {label}
+        </Text>
+        {hint ? (
+          <Text style={{ fontSize: 14, color: colors.muted }}>{hint}</Text>
+        ) : null}
+      </View>
+      <Text style={{ fontSize: 18, color: colors.green }}>
+        {selected === undefined ? "›" : selected ? "✓" : ""}
+      </Text>
+    </Pressable>
+  );
+}
+
 export function Title({
   className,
   ...props
@@ -237,6 +315,16 @@ export function Button({
       </Text>
     </Pressable>
   );
+}
+
+/** The time now, moving every second. For countdowns. */
+export function useNow() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
 }
 
 export function timeOf(date: Date | null | undefined) {

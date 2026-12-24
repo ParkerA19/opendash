@@ -39,7 +39,7 @@ function Orders() {
                     tone={
                       o.status === "delivered"
                         ? "gray"
-                        : o.status === "rejected" || o.status === "cancelled"
+                        : ["rejected", "cancelled", "failed"].includes(o.status)
                           ? "red"
                           : "green"
                     }

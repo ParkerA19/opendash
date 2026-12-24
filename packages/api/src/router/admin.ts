@@ -2,7 +2,7 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { and, desc, eq, gte, inArray, isNull } from "@opendash/db";
+import { and, asc, desc, eq, gte, inArray, isNull } from "@opendash/db";
 import {
   address,
   coop,
@@ -12,15 +12,27 @@ import {
   invite,
   ledgerEntry,
   order,
+  orderProblem,
   restaurant,
   user,
   VEHICLES,
 } from "@opendash/db/schema";
 import { AddressInput, formatCents } from "@opendash/validators";
 
+import type { Db, Tx } from "../lib/db";
 import { requireAdminCoop } from "../lib/access";
-import { assignCourierLedger, moveDelivery, refundAndClose } from "../lib/flow";
+import { doorWaitUntil } from "../lib/door";
+import {
+  assignCourierLedger,
+  completeDelivery,
+  failDelivery,
+  moveDelivery,
+  refundAndClose,
+  refundPart,
+} from "../lib/flow";
 import { advanceMatching, claimDelivery, isOnline } from "../lib/matching";
+import { FINAL_STATUSES } from "../lib/money";
+import { describeProblem } from "../lib/problems";
 import { sweepUnanswered } from "../lib/tick";
 import { roleProcedure } from "../trpc";
 
@@ -31,6 +43,74 @@ function slugify(name: string) {
     .replace(/^-+|-+$/g, "");
 }
 
+/** A driver who has had the food this long may need help. */
+const LONG_TRIP_MS = 60 * 60 * 1000;
+
+/** Why the operator should look at an order after pickup, or null. */
+function troubleWith(d: typeof delivery.$inferSelect | null) {
+  if (d?.status === "failed" && d.failReason !== "order_cancelled") {
+    return d.failedAt && !d.failSeenAt ? ("failed" as const) : null;
+  }
+  if (d?.status !== "picked_up") return null;
+  if (d.doorWaitStartedAt) return "door_wait" as const;
+  return d.pickedUpAt && Date.now() - d.pickedUpAt.getTime() > LONG_TRIP_MS
+    ? ("late" as const)
+    : null;
+}
+
+/** The delivery of one of this operator's orders. */
+async function deliveryOf(db: Db, coopId: string, orderId: string) {
+  const job = await db.query.delivery.findFirst({
+    where: and(eq(delivery.orderId, orderId), eq(delivery.coopId, coopId)),
+  });
+  if (!job) throw new TRPCError({ code: "NOT_FOUND" });
+  return job;
+}
+
+/** Closes an open report. Only the first of two people to answer gets through. */
+async function resolveProblem(
+  tx: Tx,
+  input: {
+    problemId: string;
+    coopId: string;
+    actorId: string;
+    status: "refunded" | "closed";
+    refundCents: number;
+    reply: string;
+  },
+) {
+  const found = await tx.query.orderProblem.findFirst({
+    where: eq(orderProblem.id, input.problemId),
+    with: { order: { columns: { coopId: true } } },
+  });
+  if (found?.order.coopId !== input.coopId) {
+    throw new TRPCError({ code: "NOT_FOUND" });
+  }
+  const [updated] = await tx
+    .update(orderProblem)
+    .set({
+      status: input.status,
+      refundCents: input.refundCents,
+      reply: input.reply,
+      resolvedBy: input.actorId,
+      resolvedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(orderProblem.id, input.problemId),
+        eq(orderProblem.status, "open"),
+      ),
+    )
+    .returning();
+  if (!updated) {
+    throw new TRPCError({
+      code: "CONFLICT",
+      message: "Someone already answered this report.",
+    });
+  }
+  return updated;
+}
+
 export const adminRouter = {
   /** Live orders: counts at the top and the last day of orders below. */
   overview: roleProcedure.query(async ({ ctx }) => {
@@ -38,7 +118,7 @@ export const adminRouter = {
     await advanceMatching(ctx.db, coopId);
     await sweepUnanswered(ctx.db, coopId);
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const [settings, orders, couriers] = await Promise.all([
+    const [settings, orders, couriers, openProblems] = await Promise.all([
       ctx.db.query.coop.findFirst({ where: eq(coop.id, coopId) }),
       ctx.db.query.order.findMany({
         where: and(eq(order.coopId, coopId), gte(order.createdAt, since)),
@@ -49,6 +129,19 @@ export const adminRouter = {
       ctx.db.query.courierProfile.findMany({
         where: eq(courierProfile.coopId, coopId),
       }),
+      ctx.db.$count(
+        orderProblem,
+        and(
+          eq(orderProblem.status, "open"),
+          inArray(
+            orderProblem.orderId,
+            ctx.db
+              .select({ id: order.id })
+              .from(order)
+              .where(eq(order.coopId, coopId)),
+          ),
+        ),
+      ),
     ]);
     const inProgress = orders.filter((o) =>
       ["placed", "accepted", "ready", "picked_up"].includes(o.status),
@@ -66,6 +159,7 @@ export const adminRouter = {
         unanswered: orders.filter(unanswered).length,
         unclaimed: inProgress.filter((o) => o.delivery?.status === "open")
           .length,
+        openProblems,
       },
       orders: orders.map((o) => ({
         id: o.id,
@@ -75,7 +169,10 @@ export const adminRouter = {
         restaurantPhone: o.restaurant.phone,
         /** The restaurant has taken too long to accept or turn it down. */
         unanswered: unanswered(o),
+        /** Something is wrong after pickup. These go at the top. */
+        trouble: troubleWith(o.delivery),
         customerName: o.customerName,
+        customerPhone: o.customerPhone,
         placedAt: o.placedAt,
         totalCents: o.totalCents,
         delivery: o.delivery
@@ -83,6 +180,14 @@ export const adminRouter = {
               id: o.delivery.id,
               status: o.delivery.status,
               courierName: o.delivery.courier?.name ?? null,
+              courierPhone: o.delivery.courier?.phone ?? null,
+              pickedUpAt: o.delivery.pickedUpAt,
+              failReason: o.delivery.failReason,
+              /** What the driver is still paid after a failed delivery. */
+              payCents: o.delivery.courierPayCents,
+              doorWaitUntil: o.delivery.doorWaitStartedAt
+                ? doorWaitUntil(o.delivery.doorWaitStartedAt)
+                : null,
               openSince: o.delivery.createdAt,
             }
           : null,
@@ -144,6 +249,7 @@ export const adminRouter = {
         restaurantNoticeSeconds: c.restaurantNoticeSeconds,
         dispatchLeadMinutes: c.dispatchLeadMinutes,
         cookAfterMatch: c.cookAfterMatch,
+        cancellationPayCents: c.cancellationPayCents,
       },
       restaurants: restaurants.map((r) => ({
         id: r.id,
@@ -189,6 +295,7 @@ export const adminRouter = {
         restaurantNoticeSeconds: z.number().int().min(60).max(3600),
         dispatchLeadMinutes: z.number().int().min(0).max(60),
         cookAfterMatch: z.boolean(),
+        cancellationPayCents: z.number().int().min(0).max(5000),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -341,9 +448,178 @@ export const adminRouter = {
       return { ok: true };
     }),
 
+  /** Marks a picked-up order delivered when the driver couldn't do it. */
+  markDelivered: roleProcedure
+    .input(z.object({ orderId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      const job = await deliveryOf(ctx.db, coopId, input.orderId);
+      await ctx.db.transaction((tx) =>
+        completeDelivery(tx, {
+          deliveryId: job.id,
+          actorId: ctx.session.user.id,
+          note: "Marked delivered by the operator",
+        }),
+      );
+      return { ok: true };
+    }),
+
+  /** A picked-up order that won't arrive. The customer is refunded in full. */
+  failDelivery: roleProcedure
+    .input(
+      z.object({
+        orderId: z.uuid(),
+        reason: z.string().trim().min(2).max(200),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      const job = await deliveryOf(ctx.db, coopId, input.orderId);
+      return ctx.db.transaction((tx) =>
+        failDelivery(tx, {
+          deliveryId: job.id,
+          reason: "operator",
+          actorId: ctx.session.user.id,
+          note: input.reason,
+        }),
+      );
+    }),
+
+  /** Takes a failed delivery off the top of the overview. */
+  clearTrouble: roleProcedure
+    .input(z.object({ orderId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      const job = await deliveryOf(ctx.db, coopId, input.orderId);
+      await ctx.db
+        .update(delivery)
+        .set({ failSeenAt: new Date() })
+        .where(and(eq(delivery.id, job.id), eq(delivery.status, "failed")));
+      return { ok: true };
+    }),
+
+  /** What customers reported: open ones first, oldest at the top. */
+  problems: roleProcedure.query(async ({ ctx }) => {
+    const coopId = requireAdminCoop(ctx.roles);
+    const ofCoop = inArray(
+      orderProblem.orderId,
+      ctx.db
+        .select({ id: order.id })
+        .from(order)
+        .where(eq(order.coopId, coopId)),
+    );
+    const shown = {
+      order: {
+        with: {
+          items: true,
+          restaurant: true,
+          payments: true,
+          ledger: true,
+          delivery: { with: { courier: true } },
+        },
+      },
+    } as const;
+    const [open, done] = await Promise.all([
+      ctx.db.query.orderProblem.findMany({
+        where: and(ofCoop, eq(orderProblem.status, "open")),
+        orderBy: asc(orderProblem.createdAt),
+        with: shown,
+      }),
+      ctx.db.query.orderProblem.findMany({
+        where: and(
+          ofCoop,
+          inArray(orderProblem.status, ["refunded", "closed"]),
+        ),
+        orderBy: desc(orderProblem.resolvedAt),
+        limit: 50,
+        with: shown,
+      }),
+    ]);
+    return [...open, ...done].map((p) => ({
+      ...describeProblem(p, p.order.items),
+      order: {
+        id: p.order.id,
+        number: p.order.number,
+        customerName: p.order.customerName,
+        customerPhone: p.order.customerPhone,
+        restaurantName: p.order.restaurant.name,
+        restaurantPhone: p.order.restaurant.phone,
+        driverName: p.order.delivery?.courier?.name ?? null,
+        deliveredAt: p.order.delivery?.deliveredAt ?? null,
+        leftAtDoor: p.order.delivery?.leftAtDoor ?? false,
+        totalCents: p.order.totalCents,
+      },
+      /** The most that can still be given back. */
+      refundableCents: p.order.payments
+        .filter((x) => x.status === "succeeded")
+        .reduce((s, x) => s + x.amountCents - x.refundedCents, 0),
+      /** The most the restaurant can cover: what it still has for the food. */
+      restaurantMaxCents: Math.max(
+        0,
+        p.order.ledger
+          .filter((l) => l.recipientType === "restaurant")
+          .reduce((s, l) => s + l.amountCents, 0),
+      ),
+    }));
+  }),
+
+  /** Answers a report by giving money back. */
+  refundProblem: roleProcedure
+    .input(
+      z.object({
+        problemId: z.uuid(),
+        amountCents: z.number().int().min(1),
+        paidBy: z.enum(["restaurant", "operator"]),
+        reply: z.string().trim().min(2).max(500),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      await ctx.db.transaction(async (tx) => {
+        const problem = await resolveProblem(tx, {
+          problemId: input.problemId,
+          coopId,
+          actorId: ctx.session.user.id,
+          status: "refunded",
+          refundCents: input.amountCents,
+          reply: input.reply,
+        });
+        await refundPart(tx, {
+          orderId: problem.orderId,
+          amountCents: input.amountCents,
+          paidBy: input.paidBy,
+          idempotencyKey: problem.id,
+        });
+      });
+      return { ok: true };
+    }),
+
+  /** Answers a report without giving money back. */
+  closeProblem: roleProcedure
+    .input(
+      z.object({
+        problemId: z.uuid(),
+        reply: z.string().trim().min(2).max(500),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      await ctx.db.transaction((tx) =>
+        resolveProblem(tx, {
+          problemId: input.problemId,
+          coopId,
+          actorId: ctx.session.user.id,
+          status: "closed",
+          refundCents: 0,
+          reply: input.reply,
+        }),
+      );
+      return { ok: true };
+    }),
+
   /**
    * Money: what came in over the last 30 days, and what each restaurant and
-   * driver is owed from every delivered order, however old, that has not been
+   * driver is owed from every finished order, however old, that has not been
    * paid out yet. That is the same set markPaidOut covers.
    */
   money: roleProcedure.query(async ({ ctx }) => {
@@ -353,7 +629,7 @@ export const adminRouter = {
       ctx.db.query.order.findMany({
         where: and(
           eq(order.coopId, coopId),
-          eq(order.status, "delivered"),
+          inArray(order.status, FINAL_STATUSES),
           gte(order.createdAt, since),
         ),
         with: { ledger: true },
@@ -370,7 +646,7 @@ export const adminRouter = {
         .where(
           and(
             eq(order.coopId, coopId),
-            eq(order.status, "delivered"),
+            inArray(order.status, FINAL_STATUSES),
             isNull(ledgerEntry.paidOutAt),
           ),
         ),
@@ -433,10 +709,26 @@ export const adminRouter = {
       owed.set(key, row);
     }
     const rows = [...owed.values()].sort((a, b) => b.owedCents - a.owedCents);
+    const delivered = orders.filter((o) => o.status === "delivered");
+    /** What one reason cost whoever covers it, as a positive amount. */
+    const cost = (type: string, reason: string) =>
+      entries
+        .filter((l) => l.recipientType === type && l.reason === reason)
+        .reduce((s, l) => s - l.amountCents, 0);
     return {
-      orders: orders.length,
+      orders: delivered.length,
+      /** What customers paid in the end, after refunds. */
       chargedCents: entries.reduce((s, l) => s + l.amountCents, 0),
-      notChargedCents: orders.reduce((s, o) => s + o.deliveryRefundCents, 0),
+      notChargedCents: delivered.reduce((s, o) => s + o.deliveryRefundCents, 0),
+      failed: {
+        count: orders.filter((o) => o.status === "failed").length,
+        cents: cost("coop", "failed_delivery"),
+      },
+      refunds: {
+        restaurantCents: cost("restaurant", "refund"),
+        operatorCents: cost("coop", "refund"),
+      },
+      cancellationPayCents: cost("restaurant", "cancellation_pay"),
       restaurantCents: sum("restaurant"),
       courierCents: sum("courier"),
       processorCents: sum("processor"),
@@ -475,7 +767,7 @@ export const adminRouter = {
                   .where(
                     and(
                       eq(order.coopId, coopId),
-                      eq(order.status, "delivered"),
+                      inArray(order.status, FINAL_STATUSES),
                     ),
                   ),
               ),

@@ -20,6 +20,7 @@ export const ORDER_STATUSES = [
   "ready",
   "picked_up",
   "delivered",
+  "failed",
   "rejected",
   "cancelled",
 ] as const;
@@ -49,7 +50,27 @@ export const LEDGER_REASONS = [
   "tip",
   "service_fee",
   "processing_fee",
+  /** What the operator pays when food was picked up but never delivered. */
+  "failed_delivery",
+  /** Paid to a driver, by the restaurant, when it cancels after accepting. */
+  "cancellation_pay",
+  /** Money given back after delivery, as a minus for whoever bears it. */
+  "refund",
 ] as const;
+/** Why a delivery ended without the food reaching the customer. */
+export const FAIL_REASONS = [
+  "driver_issue",
+  "food_issue",
+  "operator",
+  "order_cancelled",
+] as const;
+export const PROBLEM_KINDS = [
+  "missing_items",
+  "bad_items",
+  "never_arrived",
+  "other",
+] as const;
+export const PROBLEM_STATUSES = ["open", "refunded", "closed"] as const;
 export const OFFER_STATUSES = [
   "pending",
   "accepted",
@@ -107,6 +128,8 @@ export const coop = pgTable("coop", (t) => ({
   restaurantNoticeSeconds: t.integer().notNull().default(480),
   /** When true the kitchen is asked to start cooking once a driver accepts. */
   cookAfterMatch: t.boolean().notNull().default(false),
+  /** What a restaurant pays a driver who had accepted when it cancels. */
+  cancellationPayCents: t.integer().notNull().default(300),
   createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
 }));
 
@@ -370,6 +393,8 @@ export const order = pgTable(
     /** Set when the customer chooses to keep waiting for a driver or an answer. */
     keepWaitingAt: t.timestamp({ withTimezone: true }),
     estimatedReadyAt: t.timestamp({ withTimezone: true }),
+    /** The extra minutes the kitchen last asked for. Empty if it never did. */
+    delayMinutes: t.integer(),
     placedAt: t.timestamp({ withTimezone: true }),
     createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
   }),
@@ -455,6 +480,13 @@ export const delivery = pgTable(
     claimedAt: t.timestamp({ withTimezone: true }),
     pickedUpAt: t.timestamp({ withTimezone: true }),
     deliveredAt: t.timestamp({ withTimezone: true }),
+    /** When the driver, at the door, started waiting for the customer. */
+    doorWaitStartedAt: t.timestamp({ withTimezone: true }),
+    leftAtDoor: t.boolean().notNull().default(false),
+    failedAt: t.timestamp({ withTimezone: true }),
+    failReason: t.text({ enum: FAIL_REASONS }),
+    /** When the operator dealt with a failed delivery, so it stops showing. */
+    failSeenAt: t.timestamp({ withTimezone: true }),
     createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
   }),
   (table) => [
@@ -540,11 +572,16 @@ export const payment = pgTable("payment", (t) => ({
   processingFeeCents: t.integer().notNull().default(0),
   /** The amount first held on the card. amountCents is what was charged. */
   authorizedCents: t.integer().notNull().default(0),
+  /** Given back after the charge. The customer paid amountCents minus this. */
+  refundedCents: t.integer().notNull().default(0),
   status: t.text({ enum: PAYMENT_STATUSES }).notNull().default("pending"),
   createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
 }));
 
-/** One share of an order's money. An order's entries add up to its payment. */
+/**
+ * One share of an order's money. An order's entries add up to what the
+ * customer paid after refunds, so to zero when they paid nothing.
+ */
 export const ledgerEntry = pgTable(
   "ledger_entry",
   (t) => ({
@@ -562,6 +599,40 @@ export const ledgerEntry = pgTable(
     createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
   }),
   (table) => [index("ledger_order_idx").on(table.orderId)],
+);
+
+/** Something a customer says was wrong with an order that was delivered. */
+export const orderProblem = pgTable(
+  "order_problem",
+  (t) => ({
+    id: t.uuid().primaryKey().defaultRandom(),
+    orderId: t
+      .uuid()
+      .notNull()
+      .references(() => order.id, { onDelete: "cascade" }),
+    kind: t.text({ enum: PROBLEM_KINDS }).notNull(),
+    /** Which of the order's items, and how many of each. */
+    items: t
+      .jsonb()
+      .$type<{ orderItemId: string; quantity: number }[]>()
+      .notNull()
+      .default([]),
+    note: t.text(),
+    status: t.text({ enum: PROBLEM_STATUSES }).notNull().default("open"),
+    refundCents: t.integer().notNull().default(0),
+    /** What the operator wrote back. */
+    reply: t.text(),
+    resolvedBy: t.text().references(() => user.id, { onDelete: "set null" }),
+    resolvedAt: t.timestamp({ withTimezone: true }),
+    createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
+  }),
+  (table) => [
+    index("order_problem_order_idx").on(table.orderId),
+    // One open report at a time, even when it is sent twice at once.
+    uniqueIndex("order_problem_one_open")
+      .on(table.orderId)
+      .where(sql`status = 'open'`),
+  ],
 );
 
 // ------------------------------------------------------------- Relations
@@ -667,6 +738,14 @@ export const orderRelations = relations(order, ({ one, many }) => ({
   payments: many(payment),
   ledger: many(ledgerEntry),
   messages: many(message),
+  problems: many(orderProblem),
+}));
+
+export const orderProblemRelations = relations(orderProblem, ({ one }) => ({
+  order: one(order, {
+    fields: [orderProblem.orderId],
+    references: [order.id],
+  }),
 }));
 
 export const orderItemRelations = relations(orderItem, ({ one, many }) => ({

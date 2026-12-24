@@ -22,6 +22,19 @@ export async function hold(_input: {
   };
 }
 
+/**
+ * Gives back part or all of what was charged. The card company keeps its fee.
+ * The key makes sending the same refund twice give the money back once.
+ */
+// eslint-disable-next-line @typescript-eslint/require-await
+export async function refund(_input: {
+  providerPaymentId: string | null;
+  amountCents: number;
+  idempotencyKey: string;
+}): Promise<{ ok: true }> {
+  return { ok: true };
+}
+
 /** Charges part or all of a hold and lets go of the rest. */
 // eslint-disable-next-line @typescript-eslint/require-await
 export async function capture(input: {

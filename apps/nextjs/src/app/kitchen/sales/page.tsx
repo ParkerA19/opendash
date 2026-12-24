@@ -4,9 +4,14 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { cn } from "@opendash/ui";
-import { formatCents, ORDER_STATUS_LABEL } from "@opendash/validators";
+import {
+  formatCents,
+  ORDER_STATUS_LABEL,
+  PROBLEM_KIND_LABEL,
+} from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
+import { ProblemChip, problemItems } from "~/components/order-problems";
 import { Card, Empty } from "~/components/ui";
 import { useMyRestaurant } from "~/components/use-restaurant";
 import { useTRPC } from "~/trpc/react";
@@ -77,6 +82,32 @@ function Sales({ restaurantId }: { restaurantId: string }) {
         ))}
       </div>
 
+      {t.refundCents > 0 || t.cancelledCents > 0 ? (
+        <Card className="mt-4">
+          <h2 className="text-lg font-bold">What you keep</h2>
+          <dl className="mt-3 flex flex-col gap-1.5 text-sm">
+            {(
+              [
+                ["Food sales", t.cents],
+                ["Refunds for missing or wrong food", -t.refundCents],
+                ["Paid to drivers for orders you cancelled", -t.cancelledCents],
+              ] as [string, number][]
+            )
+              .filter(([, cents]) => cents !== 0)
+              .map(([label, cents]) => (
+                <div key={label} className="flex justify-between gap-3">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="tabular-nums">{formatCents(cents)}</dd>
+                </div>
+              ))}
+            <div className="mt-1 flex justify-between gap-3 border-t pt-2 font-bold">
+              <dt>Yours</dt>
+              <dd className="tabular-nums">{formatCents(t.keptCents)}</dd>
+            </div>
+          </dl>
+        </Card>
+      ) : null}
+
       <Card className="mt-6">
         <h2 className="text-lg font-bold">Last 14 days</h2>
         <div className="mt-4 flex h-40 items-end gap-1.5">
@@ -141,19 +172,62 @@ function Sales({ restaurantId }: { restaurantId: string }) {
             ) : (
               <ul className="flex flex-col divide-y rounded-xl border">
                 {s.orders.map((o) => (
-                  <li key={o.id} className="flex gap-3 px-4 py-3 text-sm">
-                    <span className="w-14 font-semibold">#{o.number}</span>
-                    <span className="text-muted-foreground flex-1">
-                      {o.placedAt
-                        ? `${shortDay(o.placedAt)} · ${o.items} ${o.items === 1 ? "item" : "items"}`
-                        : ""}
-                      {o.status !== "delivered"
-                        ? ` · ${ORDER_STATUS_LABEL[o.status]}`
-                        : ""}
-                    </span>
-                    <span className="tabular-nums">
-                      {formatCents(o.subtotalCents)}
-                    </span>
+                  <li key={o.id} className="px-4 py-3 text-sm">
+                    <div className="flex gap-3">
+                      <span className="w-14 font-semibold">#{o.number}</span>
+                      <span className="text-muted-foreground flex-1">
+                        {o.placedAt
+                          ? `${shortDay(o.placedAt)} · ${o.items} ${o.items === 1 ? "item" : "items"}`
+                          : ""}
+                        {o.status !== "delivered"
+                          ? ` · ${ORDER_STATUS_LABEL[o.status]}`
+                          : ""}
+                      </span>
+                      <span className="tabular-nums">
+                        {formatCents(
+                          (o.status === "cancelled" ? 0 : o.subtotalCents) -
+                            o.refundCents -
+                            o.cancelledCents,
+                        )}
+                      </span>
+                    </div>
+                    {o.cancelledCents > 0 ? (
+                      <p className="text-muted-foreground mt-1 pl-17 text-xs">
+                        You cancelled after a driver accepted, so they were paid{" "}
+                        {formatCents(o.cancelledCents)}.
+                      </p>
+                    ) : null}
+                    {o.status === "failed" ? (
+                      <p className="text-muted-foreground mt-1 pl-17 text-xs">
+                        It was picked up but never arrived. You are still paid
+                        for the food.
+                      </p>
+                    ) : null}
+                    {o.problems.map((p) => (
+                      <div
+                        key={p.id}
+                        className="bg-muted mt-2 rounded-lg px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <p>
+                            <span className="font-semibold">
+                              Customer reported:{" "}
+                              {PROBLEM_KIND_LABEL[p.kind].toLowerCase()}
+                            </span>
+                            {p.items.length > 0 ? `, ${problemItems(p)}` : ""}
+                          </p>
+                          <ProblemChip problem={p} />
+                        </div>
+                        {p.note ? <p className="mt-1">“{p.note}”</p> : null}
+                        <p className="text-muted-foreground mt-1">
+                          {p.status === "open"
+                            ? "OpenDash is looking at it. You don’t need to do anything."
+                            : o.refundCents > 0
+                              ? `${formatCents(o.refundCents)} of refunds on this order came off your sales.`
+                              : "This cost you nothing."}
+                        </p>
+                      </div>
+                    ))}
                   </li>
                 ))}
               </ul>

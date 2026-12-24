@@ -494,6 +494,8 @@ async function main() {
     /** Minutes since the order was placed. */
     placedAgo: number;
     courierId?: string;
+    /** Something the customer reported, still waiting for an answer. */
+    missing?: { item: string; note: string };
   }) {
     const r = input.restaurant;
     const c = customers[input.customer];
@@ -592,15 +594,29 @@ async function main() {
       .returning();
     if (!o) throw new Error("order not created");
 
-    await db.insert(s.orderItem).values(
-      lines.map((l) => ({
+    const orderItems = await db
+      .insert(s.orderItem)
+      .values(
+        lines.map((l) => ({
+          orderId: o.id,
+          menuItemId: l.item.id,
+          name: l.item.name,
+          unitPriceCents: l.item.priceCents,
+          quantity: l.quantity,
+        })),
+      )
+      .returning();
+    if (input.missing) {
+      const { item, note } = input.missing;
+      const row = orderItems.find((i) => i.name === item);
+      if (!row) throw new Error(`${item} was not ordered`);
+      await db.insert(s.orderProblem).values({
         orderId: o.id,
-        menuItemId: l.item.id,
-        name: l.item.name,
-        unitPriceCents: l.item.priceCents,
-        quantity: l.quantity,
-      })),
-    );
+        kind: "missing_items",
+        items: [{ orderItemId: row.id, quantity: 1 }],
+        note,
+      });
+    }
     await db.insert(s.payment).values({
       orderId: o.id,
       provider: "test",
@@ -804,6 +820,10 @@ async function main() {
     stage: "delivered",
     placedAgo: 170,
     courierId: sam,
+    missing: {
+      item: "Miso tofu bowl",
+      note: "Only one bowl was in the bag.",
+    },
   });
   await addOrder({
     restaurant: luna,

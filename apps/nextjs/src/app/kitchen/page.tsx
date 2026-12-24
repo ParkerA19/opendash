@@ -5,7 +5,13 @@ import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
-import { errorText, formatCents } from "@opendash/validators";
+import type { KitchenCancelReason } from "@opendash/validators";
+import {
+  errorText,
+  formatCents,
+  KITCHEN_CANCEL_REASONS,
+  MORE_MINUTES,
+} from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
 import {
@@ -69,6 +75,140 @@ function CourierLine({
   );
 }
 
+/** Asks for more minutes on an order that is running late. */
+function MoreTime({
+  order,
+  busy,
+  onPick,
+}: {
+  order: BoardOrder;
+  busy: boolean;
+  onPick: (minutes: (typeof MORE_MINUTES)[number]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>
+        Need more time
+      </Button>
+    );
+  }
+  return (
+    <div
+      role="group"
+      aria-label={`More time for order ${order.number}`}
+      className="flex w-full flex-col gap-2 rounded-lg border p-3"
+    >
+      <p className="text-xs">
+        How much longer? The customer
+        {order.delivery?.courierFirstName
+          ? ` and ${order.delivery.courierFirstName} are`
+          : " is"}{" "}
+        told right away.
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        {MORE_MINUTES.map((m) => (
+          <Button
+            key={m}
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              onPick(m);
+              setOpen(false);
+            }}
+          >
+            +{m} min
+          </Button>
+        ))}
+        <Button variant="quiet" size="sm" onClick={() => setOpen(false)}>
+          Never mind
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Cancels an accepted order, after saying what that costs and why. */
+function CantMake({
+  order,
+  cancellationPayCents,
+  onClose,
+  onDone,
+}: {
+  order: BoardOrder;
+  cancellationPayCents: number;
+  onClose: () => void;
+  onDone: () => Promise<unknown>;
+}) {
+  const trpc = useTRPC();
+  const [reason, setReason] = useState<KitchenCancelReason | null>(null);
+  const cancel = useMutation(
+    trpc.kitchen.cancelAccepted.mutationOptions({
+      onSuccess: onClose,
+      onSettled: onDone,
+    }),
+  );
+  const driver = order.delivery?.courierFirstName;
+  return (
+    <Modal title={`Can’t make order #${order.number}?`} onClose={onClose}>
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (reason) cancel.mutate({ orderId: order.id, reason });
+        }}
+      >
+        <p className="text-sm">
+          The order is cancelled. {order.customerFirstName} is refunded in full
+          and told why.
+          {driver && cancellationPayCents > 0
+            ? ` ${driver} already accepted the delivery, so they are paid ${formatCents(cancellationPayCents)}, which comes off your next payout.`
+            : ""}
+        </p>
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-2 text-sm font-medium">What happened?</legend>
+          {(
+            Object.entries(KITCHEN_CANCEL_REASONS) as [
+              KitchenCancelReason,
+              { label: string },
+            ][]
+          ).map(([key, { label }]) => (
+            <label
+              key={key}
+              className="has-checked:border-primary has-checked:bg-accent flex cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-sm"
+            >
+              <input
+                type="radio"
+                name="reason"
+                className="accent-primary size-4"
+                checked={reason === key}
+                onChange={() => setReason(key)}
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+        {cancel.error ? (
+          <Notice tone="red">{errorText(cancel.error)}</Notice>
+        ) : null}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>
+            Keep order
+          </Button>
+          <Button
+            type="submit"
+            variant="danger"
+            disabled={!reason || cancel.isPending}
+          >
+            Cancel and refund
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function Board({ restaurantId }: { restaurantId: string }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -96,6 +236,10 @@ function Board({ restaurantId }: { restaurantId: string }) {
   const reject = useMutation(trpc.kitchen.reject.mutationOptions(options));
   const ready = useMutation(trpc.kitchen.markReady.mutationOptions(options));
   const setOpen = useMutation(trpc.kitchen.setOpen.mutationOptions(options));
+  const moreTime = useMutation(
+    trpc.kitchen.needMoreTime.mutationOptions(options),
+  );
+  const [cantMake, setCantMake] = useState<BoardOrder | null>(null);
 
   const [minutes, setMinutes] = useState<Record<string, number>>({});
   const [rejecting, setRejecting] = useState<BoardOrder | null>(null);
@@ -285,6 +429,22 @@ function Board({ restaurantId }: { restaurantId: string }) {
                       >
                         Mark ready
                       </Button>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <MoreTime
+                          order={o}
+                          busy={moreTime.isPending}
+                          onPick={(m) =>
+                            moreTime.mutate({ orderId: o.id, minutes: m })
+                          }
+                        />
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() => setCantMake(o)}
+                        >
+                          Can’t make this order
+                        </Button>
+                      </div>
                     </>
                   ) : null}
                   {o.status === "ready" || o.status === "picked_up" ? (
@@ -293,6 +453,16 @@ function Board({ restaurantId }: { restaurantId: string }) {
                       cookAfterMatch={restaurant.cookAfterMatch}
                     />
                   ) : null}
+                  {o.status === "ready" ? (
+                    <Button
+                      className="mt-2 -ml-3"
+                      variant="quiet"
+                      size="sm"
+                      onClick={() => setCantMake(o)}
+                    >
+                      Can’t make this order
+                    </Button>
+                  ) : null}
                 </article>
               ))}
             </div>
@@ -300,6 +470,14 @@ function Board({ restaurantId }: { restaurantId: string }) {
         ))}
       </div>
 
+      {cantMake ? (
+        <CantMake
+          order={cantMake}
+          cancellationPayCents={restaurant.cancellationPayCents}
+          onClose={() => setCantMake(null)}
+          onDone={refresh}
+        />
+      ) : null}
       {rejecting ? (
         <Modal
           title={`Reject order #${rejecting.number}?`}

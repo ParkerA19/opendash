@@ -12,12 +12,21 @@ import {
 } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
-import { errorText, formatCents } from "@opendash/validators";
+import type { KitchenCancelReason } from "@opendash/validators";
+import {
+  errorText,
+  formatCents,
+  KITCHEN_CANCEL_REASONS,
+  MORE_MINUTES,
+  ORDER_STATUS_LABEL,
+  PROBLEM_KIND_LABEL,
+} from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, trpc } from "~/utils/api";
 import { AccountEnd, ProfileCard } from "./account";
 import { Header, Tabs } from "./header";
+import { ProblemChip, problemItems } from "./report-problem";
 import {
   Body,
   Button,
@@ -29,10 +38,14 @@ import {
   Field,
   Muted,
   Notice,
+  OptionRow,
   Row,
   Screen,
   scrollContent,
   Sheet,
+  SheetError,
+  SheetText,
+  SheetTitle,
   Spinner,
   timeOf,
 } from "./ui";
@@ -65,13 +78,119 @@ function minutesSince(date: Date | null) {
   return m < 1 ? "just now" : `${m} min ago`;
 }
 
+/** Asks for more minutes on an order that is running late. */
+function MoreTimeSheet({
+  order,
+  onClose,
+}: {
+  order: BoardOrder;
+  onClose: () => void;
+}) {
+  const more = useMutation(
+    trpc.kitchen.needMoreTime.mutationOptions({
+      onSuccess: onClose,
+      onSettled: refreshKitchen,
+    }),
+  );
+  const driver = order.delivery?.courierFirstName;
+  return (
+    <Sheet onClose={onClose}>
+      <View style={{ gap: 14, padding: 20 }}>
+        <SheetTitle>How much longer?</SheetTitle>
+        <SheetText>
+          {`Order #${order.number} is due ${timeOf(order.estimatedReadyAt)}. ${order.customerFirstName}${driver ? ` and ${driver} are` : " is"} told the new time right away.`}
+        </SheetText>
+        {MORE_MINUTES.map((minutes) => (
+          <Button
+            key={minutes}
+            label={`${minutes} more minutes`}
+            variant="ghost"
+            busy={more.isPending && more.variables.minutes === minutes}
+            disabled={more.isPending}
+            onPress={() => more.mutate({ orderId: order.id, minutes })}
+          />
+        ))}
+        {more.error ? <SheetError>{errorText(more.error)}</SheetError> : null}
+      </View>
+    </Sheet>
+  );
+}
+
+/** Cancels an accepted order, after saying what that costs and why. */
+function CantMakeSheet({
+  order,
+  cancellationPayCents,
+  onClose,
+}: {
+  order: BoardOrder;
+  cancellationPayCents: number;
+  onClose: () => void;
+}) {
+  const [reason, setReason] = useState<KitchenCancelReason | null>(null);
+  const cancel = useMutation(
+    trpc.kitchen.cancelAccepted.mutationOptions({
+      onSuccess: onClose,
+      onSettled: refreshKitchen,
+    }),
+  );
+  const driver = order.delivery?.courierFirstName;
+  return (
+    <Sheet onClose={onClose}>
+      <ScrollView contentContainerStyle={{ gap: 14, padding: 20 }}>
+        <SheetTitle>{`Can’t make order #${order.number}?`}</SheetTitle>
+        <SheetText>
+          {`The order is cancelled. ${order.customerFirstName} is refunded in full and told why.${
+            driver && cancellationPayCents > 0
+              ? ` ${driver} already accepted the delivery, so they are paid ${formatCents(cancellationPayCents)}, which comes off your next payout.`
+              : ""
+          }`}
+        </SheetText>
+        {(
+          Object.entries(KITCHEN_CANCEL_REASONS) as [
+            KitchenCancelReason,
+            { label: string },
+          ][]
+        ).map(([key, { label }]) => (
+          <OptionRow
+            key={key}
+            label={label}
+            selected={reason === key}
+            onPress={() => setReason(key)}
+          />
+        ))}
+        {cancel.error ? (
+          <SheetError>{errorText(cancel.error)}</SheetError>
+        ) : null}
+        <Button
+          label="Cancel and refund"
+          busy={cancel.isPending}
+          disabled={!reason}
+          onPress={() => {
+            if (reason) cancel.mutate({ orderId: order.id, reason });
+          }}
+        />
+        <Button
+          label="Keep the order"
+          variant="quiet"
+          className="h-11"
+          disabled={cancel.isPending}
+          onPress={onClose}
+        />
+      </ScrollView>
+    </Sheet>
+  );
+}
+
 function Ticket({
   order,
   cookAfterMatch,
+  cancellationPayCents,
 }: {
   order: BoardOrder;
   cookAfterMatch: boolean;
+  cancellationPayCents: number;
 }) {
+  const [sheet, setSheet] = useState<"time" | "cancel" | null>(null);
   const accept = useMutation(
     trpc.kitchen.accept.mutationOptions(mutationDefaults),
   );
@@ -194,6 +313,12 @@ function Ticket({
             busy={ready.isPending}
             onPress={() => ready.mutate({ orderId: order.id })}
           />
+          <Button
+            label="Need more time"
+            variant="ghost"
+            className="h-12"
+            onPress={() => setSheet("time")}
+          />
         </>
       ) : (
         <Chip tone={order.status === "picked_up" ? "gray" : "green"}>
@@ -206,6 +331,24 @@ function Ticket({
                 : "Finding a driver"}
         </Chip>
       )}
+      {order.status === "accepted" || order.status === "ready" ? (
+        <Button
+          label="Can’t make this order"
+          variant="quiet"
+          className="h-11"
+          onPress={() => setSheet("cancel")}
+        />
+      ) : null}
+      {sheet === "time" ? (
+        <MoreTimeSheet order={order} onClose={() => setSheet(null)} />
+      ) : null}
+      {sheet === "cancel" ? (
+        <CantMakeSheet
+          order={order}
+          cancellationPayCents={cancellationPayCents}
+          onClose={() => setSheet(null)}
+        />
+      ) : null}
     </Card>
   );
 }
@@ -273,6 +416,7 @@ function Orders({ board }: { board: Board }) {
                   key={o.id}
                   order={o}
                   cookAfterMatch={restaurant.cookAfterMatch}
+                  cancellationPayCents={restaurant.cancellationPayCents}
                 />
               ))}
             </View>
@@ -478,6 +622,28 @@ function Sales({ restaurantId }: { restaurantId: string }) {
         </Muted>
       </View>
 
+      {t.refundCents > 0 || t.cancelledCents > 0 ? (
+        <Card className="gap-1.5">
+          <Text className="text-foreground text-lg font-bold">
+            What you keep
+          </Text>
+          <Row label="Food sales" value={formatCents(t.cents)} />
+          {t.refundCents > 0 ? (
+            <Row
+              label="Refunds for missing or wrong food"
+              value={formatCents(-t.refundCents)}
+            />
+          ) : null}
+          {t.cancelledCents > 0 ? (
+            <Row
+              label="Paid to drivers for orders you cancelled"
+              value={formatCents(-t.cancelledCents)}
+            />
+          ) : null}
+          <Row label="Yours" value={formatCents(t.keptCents)} strong />
+        </Card>
+      ) : null}
+
       <Card className="gap-3">
         <Muted className="font-semibold uppercase">Last 14 days</Muted>
         <View
@@ -541,21 +707,56 @@ function Sales({ restaurantId }: { restaurantId: string }) {
             <View
               key={o.id}
               className={
-                i > 0
-                  ? "border-border flex-row items-center justify-between border-t py-3"
-                  : "flex-row items-center justify-between py-3"
+                i > 0 ? "border-border gap-2 border-t py-3" : "gap-2 py-3"
               }
             >
-              <View>
-                <Body className="font-semibold">#{o.number}</Body>
-                <Muted>
-                  {dayOf(o.placedAt)} · {timeOf(o.placedAt)} · {o.items}{" "}
-                  {o.items === 1 ? "item" : "items"}
-                </Muted>
+              <View className="flex-row items-center justify-between gap-3">
+                <View className="flex-1">
+                  <Body className="font-semibold">#{o.number}</Body>
+                  <Muted>
+                    {dayOf(o.placedAt)} · {timeOf(o.placedAt)} · {o.items}{" "}
+                    {o.items === 1 ? "item" : "items"}
+                    {o.status === "delivered"
+                      ? ""
+                      : ` · ${ORDER_STATUS_LABEL[o.status]}`}
+                  </Muted>
+                </View>
+                <Body className="font-semibold">
+                  {formatCents(
+                    (o.status === "cancelled" ? 0 : o.subtotalCents) -
+                      o.refundCents -
+                      o.cancelledCents,
+                  )}
+                </Body>
               </View>
-              <Body className="font-semibold">
-                {formatCents(o.subtotalCents)}
-              </Body>
+              {o.cancelledCents > 0 ? (
+                <Muted>
+                  You cancelled after a driver accepted, so they were paid{" "}
+                  {formatCents(o.cancelledCents)}.
+                </Muted>
+              ) : null}
+              {o.status === "failed" ? (
+                <Muted>
+                  It was picked up but never arrived. You are still paid for the
+                  food.
+                </Muted>
+              ) : null}
+              {o.problems.map((p) => (
+                <View key={p.id} className="bg-muted gap-1 rounded-xl p-3">
+                  <ProblemChip problem={p} />
+                  <Body>
+                    {`Customer reported: ${PROBLEM_KIND_LABEL[p.kind].toLowerCase()}${p.items.length > 0 ? `, ${problemItems(p)}` : ""}`}
+                  </Body>
+                  {p.note ? <Muted>“{p.note}”</Muted> : null}
+                  <Muted>
+                    {p.status === "open"
+                      ? "OpenDash is looking at it. You don’t need to do anything."
+                      : o.refundCents > 0
+                        ? `${formatCents(o.refundCents)} of refunds on this order came off your sales.`
+                        : "This cost you nothing."}
+                  </Muted>
+                </View>
+              ))}
             </View>
           ))}
         </Card>

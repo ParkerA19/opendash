@@ -13,14 +13,22 @@ import {
   option,
   optionGroup,
   order,
+  orderEvent,
+  orderProblem,
   restaurant,
   restaurantStaff,
 } from "@opendash/db/schema";
-import { AddressInput, MenuItemInput } from "@opendash/validators";
+import {
+  AddressInput,
+  KITCHEN_CANCEL_REASONS,
+  MenuItemInput,
+  MORE_MINUTES,
+} from "@opendash/validators";
 
 import { requireStaff } from "../lib/access";
 import { moveOrder, refundAndClose } from "../lib/flow";
 import { advanceMatching } from "../lib/matching";
+import { describeProblem } from "../lib/problems";
 import { sweepUnanswered } from "../lib/tick";
 import { dayLabel, nextOpening, openNow, startOfDay } from "../lib/time";
 import { roleProcedure } from "../trpc";
@@ -97,6 +105,8 @@ export const kitchenRouter = {
           prepMinutes: r.prepMinutes,
           /** True when cooking should wait until a driver has accepted. */
           cookAfterMatch: r.coop.cookAfterMatch,
+          /** What cancelling costs once a driver has accepted. */
+          cancellationPayCents: r.coop.cancellationPayCents,
         },
         orders: rows.map((o) => ({
           id: o.id,
@@ -264,6 +274,120 @@ export const kitchenRouter = {
           );
       });
       await advanceMatching(ctx.db, o.coopId);
+      return { ok: true };
+    }),
+
+  /**
+   * The kitchen is running late. The new time counts from the old one, or
+   * from now when that has already passed. The customer and driver see it.
+   */
+  needMoreTime: roleProcedure
+    .input(
+      z.object({
+        orderId: z.uuid(),
+        minutes: z.literal([...MORE_MINUTES]),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const o = await ctx.db.query.order.findFirst({
+        where: eq(order.id, input.orderId),
+        with: { coop: true },
+      });
+      if (!o) throw new TRPCError({ code: "NOT_FOUND" });
+      requireStaff(ctx.roles, o.restaurantId);
+      const readyAt = await ctx.db.transaction(async (tx) => {
+        const [current] = await tx
+          .select()
+          .from(order)
+          .where(eq(order.id, o.id))
+          .for("update");
+        if (current?.status !== "accepted") {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message:
+              "You can only change the time while an order is being prepared.",
+          });
+        }
+        const now = Date.now();
+        const next = new Date(
+          Math.max(now, current.estimatedReadyAt?.getTime() ?? now) +
+            input.minutes * 60 * 1000,
+        );
+        await tx
+          .update(order)
+          .set({
+            estimatedReadyAt: next,
+            delayMinutes: input.minutes,
+            // Used if the clock only starts once a driver accepts.
+            readyInMinutes: (current.readyInMinutes ?? 0) + input.minutes,
+          })
+          .where(eq(order.id, o.id));
+        await tx.insert(orderEvent).values({
+          orderId: o.id,
+          subject: "order",
+          fromStatus: "accepted",
+          toStatus: "accepted",
+          actorId: ctx.session.user.id,
+          note: `Needs ${input.minutes} more minutes`,
+        });
+        // Drivers who have not been asked yet are asked later too.
+        if (!o.coop.cookAfterMatch) {
+          const matchFrom = new Date(
+            Math.max(
+              now,
+              next.getTime() - o.coop.dispatchLeadMinutes * 60 * 1000,
+            ),
+          );
+          await tx
+            .update(delivery)
+            .set({
+              matchFrom,
+              openToAllAt: new Date(
+                matchFrom.getTime() + o.coop.openToAllSeconds * 1000,
+              ),
+            })
+            .where(
+              and(
+                eq(delivery.orderId, o.id),
+                eq(delivery.status, "open"),
+                gt(delivery.matchFrom, new Date(now)),
+              ),
+            );
+        }
+        return next;
+      });
+      return { readyAt };
+    }),
+
+  /**
+   * The kitchen can't make an order it accepted. The customer is refunded in
+   * full and told why, and a driver who had accepted is paid a small amount
+   * by the restaurant. Not possible once the food has been picked up.
+   */
+  cancelAccepted: roleProcedure
+    .input(
+      z.object({
+        orderId: z.uuid(),
+        reason: z.enum(["out_of_ingredient", "too_busy", "closing"]),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const o = await ctx.db.query.order.findFirst({
+        where: eq(order.id, input.orderId),
+        with: { restaurant: true, coop: true },
+      });
+      if (!o) throw new TRPCError({ code: "NOT_FOUND" });
+      requireStaff(ctx.roles, o.restaurantId);
+      await ctx.db.transaction((tx) =>
+        refundAndClose(tx, {
+          orderId: o.id,
+          to: "cancelled",
+          from: ["accepted", "ready"],
+          actorId: ctx.session.user.id,
+          note: `${o.restaurant.name} ${KITCHEN_CANCEL_REASONS[input.reason].customer}`,
+          cancellationPayCents: o.coop.cancellationPayCents,
+        }),
+      );
       return { ok: true };
     }),
 
@@ -664,7 +788,7 @@ export const kitchenRouter = {
     .query(async ({ ctx, input }) => {
       requireStaff(ctx.roles, input.restaurantId);
       const since = startOfDay(29);
-      const rows = await ctx.db.query.order.findMany({
+      const found = await ctx.db.query.order.findMany({
         where: and(
           eq(order.restaurantId, input.restaurantId),
           inArray(order.status, [
@@ -672,17 +796,47 @@ export const kitchenRouter = {
             "ready",
             "picked_up",
             "delivered",
+            // Picked up but never arrived. The food is still paid for.
+            "failed",
+            "cancelled",
           ]),
           gte(order.placedAt, since),
         ),
         orderBy: desc(order.placedAt),
-        with: { items: true },
+        with: {
+          items: true,
+          ledger: true,
+          problems: { orderBy: desc(orderProblem.createdAt) },
+        },
       });
+      /** What came off the restaurant's money, as a positive amount. */
+      const taken = (
+        o: (typeof found)[number],
+        reason: "refund" | "cancellation_pay",
+      ) =>
+        o.ledger
+          .filter((l) => l.recipientType === "restaurant")
+          .filter((l) => l.reason === reason)
+          .reduce((s, l) => s - l.amountCents, 0);
+      const rows = found.filter((o) => o.status !== "cancelled");
       const total = (from: Date) => {
-        const mine = rows.filter((o) => (o.placedAt ?? o.createdAt) >= from);
+        const recent = found.filter((o) => (o.placedAt ?? o.createdAt) >= from);
+        const mine = recent.filter((o) => o.status !== "cancelled");
+        const cents = mine.reduce((s, o) => s + o.subtotalCents, 0);
+        const refundCents = recent.reduce((s, o) => s + taken(o, "refund"), 0);
+        const cancelledCents = recent.reduce(
+          (s, o) => s + taken(o, "cancellation_pay"),
+          0,
+        );
         return {
-          cents: mine.reduce((s, o) => s + o.subtotalCents, 0),
+          cents,
           orders: mine.length,
+          /** Refunds to customers that this restaurant paid for. */
+          refundCents,
+          /** Paid to drivers for orders cancelled after they accepted. */
+          cancelledCents,
+          /** What is left for the restaurant. */
+          keptCents: cents - refundCents - cancelledCents,
         };
       };
       const days = Array.from({ length: 14 }, (_, i) => {
@@ -716,14 +870,23 @@ export const kitchenRouter = {
           .map(([name, d]) => ({ name, ...d }))
           .sort((a, b) => b.quantity - a.quantity)
           .slice(0, 8),
-        orders: rows.slice(0, 40).map((o) => ({
-          id: o.id,
-          number: o.number,
-          status: o.status,
-          placedAt: o.placedAt,
-          subtotalCents: o.subtotalCents,
-          items: o.items.reduce((s, i) => s + i.quantity, 0),
-        })),
+        // Cancelled orders are only listed when they cost something.
+        orders: found
+          .filter(
+            (o) => o.status !== "cancelled" || taken(o, "cancellation_pay") > 0,
+          )
+          .slice(0, 40)
+          .map((o) => ({
+            id: o.id,
+            number: o.number,
+            status: o.status,
+            placedAt: o.placedAt,
+            subtotalCents: o.subtotalCents,
+            items: o.items.reduce((s, i) => s + i.quantity, 0),
+            refundCents: taken(o, "refund"),
+            cancelledCents: taken(o, "cancellation_pay"),
+            problems: o.problems.map((p) => describeProblem(p, o.items)),
+          })),
       };
     }),
 } satisfies TRPCRouterRecord;

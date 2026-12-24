@@ -53,6 +53,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
     noDriverMinutes: String(coop.noDriverNoticeSeconds / 60),
     noAnswerMinutes: String(coop.restaurantNoticeSeconds / 60),
     dispatchLeadMinutes: String(coop.dispatchLeadMinutes),
+    cancellationPay: dollars(coop.cancellationPayCents),
   });
   const [passFee, setPassFee] = useState(coop.passProcessingFee);
   const [cookAfterMatch, setCookAfterMatch] = useState(coop.cookAfterMatch);
@@ -128,6 +129,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
             Math.round(Number(f.noAnswerMinutes) * 60) || 0,
           dispatchLeadMinutes: whole(f.dispatchLeadMinutes),
           cookAfterMatch,
+          cancellationPayCents: toCents(f.cancellationPay),
         });
       }}
     >
@@ -160,6 +162,11 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
             "Minutes per mile",
             "minutesPerMile",
             "Used to estimate trip time until routes are mapped.",
+          )}
+          {money(
+            "Pay when a restaurant cancels, dollars",
+            "cancellationPay",
+            "For a driver who had already accepted. It comes off the restaurant’s payout.",
           )}
         </div>
       </Card>

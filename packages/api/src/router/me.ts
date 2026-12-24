@@ -12,6 +12,7 @@ import {
   invite,
   message,
   order,
+  orderProblem,
   session,
   user,
 } from "@opendash/db/schema";
@@ -219,6 +220,18 @@ export const meRouter = {
         .where(
           inArray(
             delivery.orderId,
+            tx
+              .select({ id: order.id })
+              .from(order)
+              .where(eq(order.customerId, me)),
+          ),
+        );
+      await tx
+        .update(orderProblem)
+        .set({ note: null })
+        .where(
+          inArray(
+            orderProblem.orderId,
             tx
               .select({ id: order.id })
               .from(order)

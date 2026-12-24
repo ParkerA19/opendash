@@ -273,6 +273,9 @@ const FIELD_NAMES: Record<string, string> = {
   hours: "opening hours",
   prepMinutes: "minutes to prepare an order",
   readyInMinutes: "ready time",
+  items: "items",
+  amountCents: "refund amount",
+  reply: "reply",
 };
 
 /**
@@ -330,6 +333,7 @@ export const ORDER_STATUS_LABEL = {
   ready: "Ready for pickup",
   picked_up: "On its way",
   delivered: "Delivered",
+  failed: "Not delivered",
   rejected: "Rejected",
   cancelled: "Cancelled",
 } as const;
@@ -341,6 +345,70 @@ export const DELIVERY_STATUS_LABEL = {
   delivered: "Delivered",
   failed: "Failed",
 } as const;
+
+/** How long a driver waits at the door for a customer who isn't answering. */
+export const DOOR_WAIT_MINUTES = 5;
+
+/** What a driver can say when they can't finish a delivery. */
+export const DRIVER_FAIL_REASONS = ["driver_issue", "food_issue"] as const;
+
+/** Why a restaurant can't make an order it already accepted. */
+export const KITCHEN_CANCEL_REASONS = {
+  out_of_ingredient: {
+    label: "Out of an ingredient",
+    customer: "ran out of an ingredient",
+  },
+  too_busy: {
+    label: "Too busy",
+    customer: "is too busy to make it",
+  },
+  closing: { label: "Closing", customer: "is closing" },
+} as const;
+export type KitchenCancelReason = keyof typeof KITCHEN_CANCEL_REASONS;
+
+/** The extra minutes a kitchen can ask for. */
+export const MORE_MINUTES = [5, 10, 15] as const;
+
+/** How long after delivery a customer can report a problem. */
+export const REPORT_HOURS = 48;
+
+export const PROBLEM_KIND_LABEL = {
+  missing_items: "Missing items",
+  bad_items: "Wrong or poor quality item",
+  never_arrived: "Never arrived",
+  other: "Something else",
+} as const;
+export type ProblemKind = keyof typeof PROBLEM_KIND_LABEL;
+
+/** The kinds of problem that are about particular items. */
+export function asksForItems(kind: ProblemKind) {
+  return kind === "missing_items" || kind === "bad_items";
+}
+
+export const PROBLEM_SENT_TEXT =
+  "Thanks. OpenDash will look at this and reply here, usually within a day.";
+
+/** What the customer reads when a driver couldn't bring the food. */
+export function failedText(
+  reason: string | null,
+  driver: string,
+  note?: string | null,
+) {
+  if (reason === "driver_issue") {
+    return `${driver} couldn’t finish the delivery, so your food isn’t coming.`;
+  }
+  if (reason === "food_issue") {
+    return "Something happened to your food on the way, so it isn’t coming.";
+  }
+  const why = note?.trim().replace(/[.!?]+$/, "");
+  return `Your food isn’t coming.${why ? ` Reason: ${why}.` : ""}`;
+}
+
+/** Time left on a countdown, such as "4:05". */
+export function countdown(until: Date, now: number = Date.now()) {
+  const left = Math.max(0, Math.ceil((until.getTime() - now) / 1000));
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+}
 
 export const VEHICLE_LABEL = {
   bike: "Bike",
@@ -383,6 +451,31 @@ export const PlaceOrderInput = z.object({
   note: z.string().trim().max(240).optional(),
 });
 export type PlaceOrderInput = z.infer<typeof PlaceOrderInput>;
+
+export const ReportProblemInput = z
+  .object({
+    orderId: z.uuid(),
+    kind: z.enum(["missing_items", "bad_items", "never_arrived", "other"]),
+    items: z
+      .array(
+        z.object({
+          orderItemId: z.uuid(),
+          quantity: z.number().int().min(1).max(MAX_QUANTITY),
+        }),
+      )
+      .max(40)
+      .default([]),
+    note: z.string().trim().max(500).optional(),
+  })
+  .refine((p) => !asksForItems(p.kind) || p.items.length > 0, {
+    path: ["items"],
+    message: "Pick the items this is about.",
+  })
+  .refine((p) => p.kind !== "other" || !!p.note, {
+    path: ["note"],
+    message: "Tell us what was wrong.",
+  });
+export type ReportProblemInput = z.infer<typeof ReportProblemInput>;
 
 export const MenuItemInput = z.object({
   id: z.uuid().optional(),

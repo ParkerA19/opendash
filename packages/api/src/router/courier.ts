@@ -2,7 +2,19 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { and, asc, eq, gte, isNull, lte, or } from "@opendash/db";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "@opendash/db";
 import {
   coop,
   courierProfile,
@@ -10,16 +22,20 @@ import {
   deliveryOffer,
   MAPS_APPS,
   message,
+  orderEvent,
   VEHICLES,
 } from "@opendash/db/schema";
+import { DOOR_WAIT_MINUTES, DRIVER_FAIL_REASONS } from "@opendash/validators";
 
-import type { DbOrTx } from "../lib/db";
+import type { Db, DbOrTx } from "../lib/db";
 import { requireCourier } from "../lib/access";
+import { doorWait, doorWaitUntil } from "../lib/door";
 import {
   assignCourierLedger,
+  completeDelivery,
+  failDelivery,
   moveDelivery,
   moveOrder,
-  settleOrder,
 } from "../lib/flow";
 import {
   activeDelivery,
@@ -68,12 +84,73 @@ function describeJob(d: Job) {
   };
 }
 
+/** When a trip was over, whether or not the food arrived. */
+const endedAt = sql`coalesce(${delivery.deliveredAt}, ${delivery.failedAt})`;
+
+/** This driver's trips that paid something, delivered or not. */
+function paidTrips(courierId: string, since: Date) {
+  return and(
+    eq(delivery.courierId, courierId),
+    or(
+      and(eq(delivery.status, "delivered"), gte(delivery.deliveredAt, since)),
+      and(
+        eq(delivery.status, "failed"),
+        gt(delivery.courierPayCents, 0),
+        gte(delivery.failedAt, since),
+      ),
+    ),
+  );
+}
+
 function totals(rows: (typeof delivery.$inferSelect)[], since: Date) {
-  const mine = rows.filter((d) => (d.deliveredAt ?? d.createdAt) >= since);
+  const mine = rows.filter(
+    (d) => (d.deliveredAt ?? d.failedAt ?? d.createdAt) >= since,
+  );
   return {
     payCents: mine.reduce((s, d) => s + d.basePayCents, 0),
     tipCents: mine.reduce((s, d) => s + d.tipCents, 0),
-    deliveries: mine.length,
+    deliveries: mine.filter((d) => d.status === "delivered").length,
+  };
+}
+
+/**
+ * The last delivery, when it ended in the past half hour other than by this
+ * driver delivering it. Without this it would just vanish from their screen.
+ */
+async function justEnded(db: Db, me: string) {
+  const since = new Date(Date.now() - 30 * 60 * 1000);
+  const last = await db.query.delivery.findFirst({
+    where: and(
+      eq(delivery.courierId, me),
+      inArray(delivery.status, ["delivered", "failed"]),
+      or(gte(delivery.deliveredAt, since), gte(delivery.failedAt, since)),
+    ),
+    orderBy: desc(endedAt),
+    with: { order: true },
+  });
+  if (!last?.order) return null;
+  const event = await db.query.orderEvent.findFirst({
+    where: and(
+      eq(orderEvent.orderId, last.order.id),
+      eq(orderEvent.subject, "order"),
+      eq(orderEvent.toStatus, last.order.status),
+    ),
+    orderBy: desc(orderEvent.createdAt),
+  });
+  const byMe = event?.actorId === me;
+  if (last.status === "delivered" && byMe) return null;
+  return {
+    id: last.id,
+    orderNumber: last.order.number,
+    outcome:
+      last.status === "delivered"
+        ? ("delivered" as const)
+        : last.failReason === "order_cancelled"
+          ? ("cancelled" as const)
+          : ("failed" as const),
+    byMe,
+    reason: byMe ? null : (event?.note ?? null),
+    payCents: last.courierPayCents,
   };
 }
 
@@ -91,15 +168,12 @@ export const courierRouter = {
       await advanceMatching(ctx.db, courier.coopId);
     }
 
-    const [doneToday, active, offer, open] = await Promise.all([
+    const [doneToday, active, ended, offer, open] = await Promise.all([
       ctx.db.query.delivery.findMany({
-        where: and(
-          eq(delivery.courierId, me),
-          eq(delivery.status, "delivered"),
-          gte(delivery.deliveredAt, startOfDay()),
-        ),
+        where: paidTrips(me, startOfDay()),
       }),
       activeDelivery(ctx.db, me),
+      justEnded(ctx.db, me),
       courier.state === "available"
         ? ctx.db.query.deliveryOffer.findFirst({
             where: and(
@@ -132,9 +206,11 @@ export const courierRouter = {
         earnedCents: doneToday.reduce((s, d) => s + d.courierPayCents, 0),
         payCents: doneToday.reduce((s, d) => s + d.basePayCents, 0),
         tipCents: doneToday.reduce((s, d) => s + d.tipCents, 0),
-        deliveries: doneToday.length,
+        deliveries: doneToday.filter((d) => d.status === "delivered").length,
       },
       activeDeliveryId: active?.id ?? null,
+      /** What happened to a delivery that ended without them delivering it. */
+      ended: active ? null : ended,
       offer:
         offer?.delivery.status === "open"
           ? {
@@ -232,6 +308,11 @@ export const courierRouter = {
       orderNumber: d.order?.number ?? null,
       orderStatus: d.order?.status ?? null,
       estimatedReadyAt: d.order?.estimatedReadyAt ?? null,
+      /** Extra minutes the kitchen asked for, while it is still cooking. */
+      delayMinutes:
+        d.order?.status === "accepted" ? d.order.delayMinutes : null,
+      /** The wait at the door for a customer who isn't answering. */
+      doorWait: await doorWait(ctx.db, d),
       payCents: d.courierPayCents,
       basePayCents: d.basePayCents,
       tipCents: d.tipCents,
@@ -464,37 +545,106 @@ export const courierRouter = {
       requireCourier(ctx.roles);
       const me = ctx.session.user.id;
       await ctx.db.transaction(async (tx) => {
-        const job = await moveDelivery(tx, {
+        await completeDelivery(tx, {
           deliveryId: input.deliveryId,
-          to: "delivered",
-          from: ["picked_up"],
-          courierId: me,
           actorId: me,
-          set: { deliveredAt: new Date() },
+          courierId: me,
         });
-        if (job.orderId) {
-          await moveOrder(tx, {
-            orderId: job.orderId,
-            to: "delivered",
-            actorId: me,
-          });
-          await settleOrder(tx, job.orderId);
-        }
-        await setCourierState(tx, me, "available");
       });
       return { ok: true };
+    }),
+
+  /**
+   * The driver is at the door and nobody answers. The customer is told and
+   * has a few minutes. Pressing it again never starts the time over.
+   */
+  startDoorWait: roleProcedure
+    .input(z.object({ deliveryId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      requireCourier(ctx.roles);
+      const [job] = await ctx.db
+        .update(delivery)
+        .set({
+          doorWaitStartedAt: sql`coalesce(${delivery.doorWaitStartedAt}, now())`,
+        })
+        .where(
+          and(
+            eq(delivery.id, input.deliveryId),
+            eq(delivery.courierId, ctx.session.user.id),
+            eq(delivery.status, "picked_up"),
+          ),
+        )
+        .returning();
+      if (!job) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This delivery has changed. Refresh and try again.",
+        });
+      }
+      return { ok: true };
+    }),
+
+  /** Once the wait is over the food can stay at the door. It counts as delivered. */
+  leaveAtDoor: roleProcedure
+    .input(z.object({ deliveryId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      requireCourier(ctx.roles);
+      const me = ctx.session.user.id;
+      await ctx.db.transaction(async (tx) => {
+        const job = await tx.query.delivery.findFirst({
+          where: and(
+            eq(delivery.id, input.deliveryId),
+            eq(delivery.courierId, me),
+          ),
+        });
+        if (!job) throw new TRPCError({ code: "NOT_FOUND" });
+        if (
+          !job.doorWaitStartedAt ||
+          doorWaitUntil(job.doorWaitStartedAt) > new Date()
+        ) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: `Give the customer the full ${DOOR_WAIT_MINUTES} minutes to answer first.`,
+          });
+        }
+        await completeDelivery(tx, {
+          deliveryId: job.id,
+          actorId: me,
+          courierId: me,
+          leftAtDoor: true,
+          note: "Left at the door",
+        });
+      });
+      return { ok: true };
+    }),
+
+  /** The food can't reach the customer. They pay nothing, the driver is paid. */
+  cantDeliver: roleProcedure
+    .input(
+      z.object({
+        deliveryId: z.uuid(),
+        reason: z.enum(DRIVER_FAIL_REASONS),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireCourier(ctx.roles);
+      const me = ctx.session.user.id;
+      return ctx.db.transaction((tx) =>
+        failDelivery(tx, {
+          deliveryId: input.deliveryId,
+          reason: input.reason,
+          actorId: me,
+          courierId: me,
+        }),
+      );
     }),
 
   /** Pay and tips for today, this week and this month, and past trips. */
   earnings: roleProcedure.query(async ({ ctx }) => {
     requireCourier(ctx.roles);
     const rows = await ctx.db.query.delivery.findMany({
-      where: and(
-        eq(delivery.courierId, ctx.session.user.id),
-        eq(delivery.status, "delivered"),
-        gte(delivery.deliveredAt, startOfDay(30)),
-      ),
-      orderBy: (d, { desc }) => desc(d.deliveredAt),
+      where: paidTrips(ctx.session.user.id, startOfDay(30)),
+      orderBy: desc(endedAt),
       with: { order: true },
     });
     // One line per day: the daily pay statement.
@@ -503,7 +653,9 @@ export const courierRouter = {
       { day: Date; payCents: number; tipCents: number; deliveries: number }
     >();
     for (const d of rows) {
-      const day = dayLabel(startOfDay(0, d.deliveredAt ?? d.createdAt));
+      const day = dayLabel(
+        startOfDay(0, d.deliveredAt ?? d.failedAt ?? d.createdAt),
+      );
       const key = day.toISOString();
       const entry = days.get(key) ?? {
         day,
@@ -513,7 +665,7 @@ export const courierRouter = {
       };
       entry.payCents += d.basePayCents;
       entry.tipCents += d.tipCents;
-      entry.deliveries += 1;
+      if (d.status === "delivered") entry.deliveries += 1;
       days.set(key, entry);
     }
     return {
@@ -524,7 +676,13 @@ export const courierRouter = {
       trips: rows.slice(0, 50).map((d) => ({
         id: d.id,
         pickupName: d.pickupName,
-        deliveredAt: d.deliveredAt,
+        endedAt: d.deliveredAt ?? d.failedAt,
+        outcome:
+          d.status === "delivered"
+            ? ("delivered" as const)
+            : d.failReason === "order_cancelled"
+              ? ("cancelled" as const)
+              : ("failed" as const),
         payCents: d.courierPayCents,
         basePayCents: d.basePayCents,
         tipCents: d.tipCents,

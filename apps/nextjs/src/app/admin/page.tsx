@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { RouterOutputs } from "@opendash/api";
 import { cn } from "@opendash/ui";
 import {
+  countdown,
   DELIVERY_STATUS_LABEL,
   errorText,
   formatCents,
@@ -17,6 +18,8 @@ import { AdminTabs } from "~/components/admin-tabs";
 import { Gate, Page } from "~/components/header";
 import {
   Button,
+  buttonClass,
+  Card,
   Chip,
   Empty,
   Field,
@@ -26,6 +29,7 @@ import {
   Modal,
   Notice,
   timeOf,
+  useNow,
 } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
@@ -52,7 +56,15 @@ function Manage({ order, onClose }: { order: Row; onClose: () => void }) {
   const canAssign =
     order.delivery &&
     (order.delivery.status === "open" || order.delivery.status === "claimed");
-  const error = assign.error ?? cancel.error;
+  const delivered = useMutation(
+    trpc.admin.markDelivered.mutationOptions({ onSuccess: done }),
+  );
+  const fail = useMutation(
+    trpc.admin.failDelivery.mutationOptions({ onSuccess: done }),
+  );
+  const pickedUp = order.status === "picked_up";
+  const driver = order.delivery?.courierName ?? "The driver";
+  const error = assign.error ?? cancel.error ?? delivered.error ?? fail.error;
 
   return (
     <Modal title={`Order #${order.number}`} onClose={onClose}>
@@ -104,16 +116,47 @@ function Manage({ order, onClose }: { order: Row; onClose: () => void }) {
           </form>
         ) : null}
 
+        {pickedUp ? (
+          <div className="flex flex-col gap-3">
+            <p className="text-sm">
+              {driver} has the food
+              {order.delivery?.courierPhone
+                ? `. Their number is ${order.delivery.courierPhone}`
+                : ""}
+              . If it arrived but they couldn’t mark it, do it for them. The
+              customer is then charged and {driver} is paid as usual.
+            </p>
+            <Button
+              disabled={delivered.isPending}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `Mark order #${order.number} as delivered? The customer’s card is charged.`,
+                  )
+                )
+                  delivered.mutate({ orderId: order.id });
+              }}
+            >
+              Mark delivered
+            </Button>
+          </div>
+        ) : null}
+
         <form
           className="flex flex-col gap-3 border-t pt-5"
           onSubmit={(e) => {
             e.preventDefault();
-            cancel.mutate({ orderId: order.id, reason });
+            if (pickedUp) fail.mutate({ orderId: order.id, reason });
+            else cancel.mutate({ orderId: order.id, reason });
           }}
         >
           <Field
-            label="Cancel and refund"
-            hint="The customer is refunded in full and sees this reason."
+            label={pickedUp ? "The food won’t arrive" : "Cancel and refund"}
+            hint={
+              pickedUp
+                ? "The customer is refunded in full and sees this reason. OpenDash still pays the driver for the trip and the restaurant for the food."
+                : "The customer is refunded in full and sees this reason."
+            }
           >
             <Input
               required
@@ -123,12 +166,101 @@ function Manage({ order, onClose }: { order: Row; onClose: () => void }) {
               placeholder="Reason"
             />
           </Field>
-          <Button type="submit" variant="danger" disabled={cancel.isPending}>
-            Cancel order and refund {formatCents(order.totalCents)}
+          <Button
+            type="submit"
+            variant="danger"
+            disabled={cancel.isPending || fail.isPending}
+          >
+            {pickedUp ? "Mark as not delivered" : "Cancel order"} and refund{" "}
+            {formatCents(order.totalCents)}
           </Button>
         </form>
       </div>
     </Modal>
+  );
+}
+
+/** One order that went wrong after pickup, and what to do about it. */
+function Trouble({ order: o, onManage }: { order: Row; onManage: () => void }) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const clear = useMutation(
+    trpc.admin.clearTrouble.mutationOptions({
+      onSuccess: () =>
+        queryClient.invalidateQueries({ queryKey: trpc.admin.pathKey() }),
+    }),
+  );
+  const now = useNow();
+  const d = o.delivery;
+  if (!d) return null;
+  const driver = d.courierName ?? "The driver";
+  const waiting = d.doorWaitUntil && now < d.doorWaitUntil.getTime();
+  const [title, text] =
+    o.trouble === "failed"
+      ? [
+          d.failReason === "food_issue"
+            ? "Something happened to the food"
+            : `${driver} couldn’t finish the delivery`,
+          `${o.customerName} was told and refunded in full. ${driver} is still paid ${formatCents(d.payCents)}. Call ${driver} to find out what happened.`,
+        ]
+      : o.trouble === "door_wait"
+        ? [
+            `${o.customerName} isn’t answering the door`,
+            waiting && d.doorWaitUntil
+              ? `${driver} is waiting. In ${countdown(d.doorWaitUntil, now)} they may leave the food at the door. A call to the customer may help.`
+              : `The wait is over, so ${driver} may leave the food at the door.`,
+          ]
+        : [
+            `Picked up ${minutesSince(d.pickedUpAt)} min ago and not delivered`,
+            `Call ${driver} to check that everything is fine.`,
+          ];
+  const people = [
+    [driver, d.courierPhone],
+    [o.customerName, o.customerPhone],
+  ] as const;
+  return (
+    <li className="flex flex-wrap items-center gap-x-6 gap-y-3 py-4">
+      <div className="min-w-64 flex-1">
+        <p className="font-semibold">
+          <Link
+            href={`/orders/${o.id}`}
+            className="underline-offset-2 hover:underline"
+          >
+            #{o.number}
+          </Link>{" "}
+          · {title}
+        </p>
+        <p className="mt-0.5 text-sm">{text}</p>
+        <p className="text-muted-foreground mt-1 flex flex-wrap gap-x-4 text-sm">
+          {people.map(([name, phone]) =>
+            phone ? (
+              <a key={name} href={`tel:${phone}`} className="underline">
+                Call {name}, {phone}
+              </a>
+            ) : null,
+          )}
+        </p>
+        {clear.error ? (
+          <p role="alert" className="text-destructive mt-1 text-sm">
+            {errorText(clear.error)}
+          </p>
+        ) : null}
+      </div>
+      {o.trouble === "failed" ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={clear.isPending}
+          onClick={() => clear.mutate({ orderId: o.id })}
+        >
+          Done, hide this
+        </Button>
+      ) : (
+        <Button variant="ghost" size="sm" onClick={onManage}>
+          Manage
+        </Button>
+      )}
+    </li>
   );
 }
 
@@ -149,9 +281,36 @@ function Overview() {
     { label: "Waiting for a driver", value: counts.unclaimed },
   ];
   const unanswered = orders.filter((o) => o.unanswered);
+  const trouble = orders.filter((o) => o.trouble);
 
   return (
     <>
+      {trouble.length > 0 ? (
+        <Card className="border-destructive/40 mb-4 pb-1">
+          <h2 className="text-destructive text-lg font-bold">
+            {trouble.length === 1
+              ? "1 delivery needs you"
+              : `${trouble.length} deliveries need you`}
+          </h2>
+          <ul className="divide-y">
+            {trouble.map((o) => (
+              <Trouble key={o.id} order={o} onManage={() => setManaging(o)} />
+            ))}
+          </ul>
+        </Card>
+      ) : null}
+      {counts.openProblems > 0 ? (
+        <Card className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm font-semibold">
+            {counts.openProblems === 1
+              ? "1 customer reported a problem and is waiting for a reply"
+              : `${counts.openProblems} problem reports are waiting for a reply`}
+          </p>
+          <Link href="/admin/problems" className={buttonClass("ghost", "sm")}>
+            Answer
+          </Link>
+        </Card>
+      ) : null}
       <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {stats.map((s) => (
           <div key={s.label} className="rounded-xl border p-5">
@@ -222,7 +381,10 @@ function Overview() {
                     ? minutesSince(o.delivery.openSince)
                     : 0;
                 return (
-                  <tr key={o.id} className={cn(o.unanswered && "bg-warn/50")}>
+                  <tr
+                    key={o.id}
+                    className={cn((o.unanswered || o.trouble) && "bg-warn/50")}
+                  >
                     <td className="px-4 py-3 whitespace-nowrap">
                       <Link
                         href={`/orders/${o.id}`}
@@ -241,8 +403,9 @@ function Overview() {
                         tone={
                           o.unanswered
                             ? "amber"
-                            : o.status === "rejected" ||
-                                o.status === "cancelled"
+                            : ["rejected", "cancelled", "failed"].includes(
+                                  o.status,
+                                )
                               ? "red"
                               : live
                                 ? "green"

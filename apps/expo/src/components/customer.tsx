@@ -13,7 +13,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 
 import {
   computeTotals,
+  countdown,
   errorText,
+  failedText,
   formatCents,
   localWeekday,
   MAX_QUANTITY,
@@ -31,6 +33,7 @@ import { AccountEnd, ProfileCard } from "./account";
 import { ChatScreen } from "./chat";
 import { Header, Tabs } from "./header";
 import { place, routeSummary, TripMap, useRoute } from "./map";
+import { ProblemReports, ReportProblem } from "./report-problem";
 import {
   Body,
   Button,
@@ -49,6 +52,7 @@ import {
   Sheet,
   Spinner,
   timeOf,
+  useNow,
 } from "./ui";
 
 type Me = NonNullable<RouterOutputs["me"]["get"]>;
@@ -1057,23 +1061,27 @@ const STEPS = [
   { status: "delivered", label: "Delivered" },
 ] as const;
 
-const FINISHED = ["delivered", "rejected", "cancelled"];
+const FINISHED = ["delivered", "failed", "rejected", "cancelled"];
 
 function orderHeadline(o: {
   status: string;
   restaurantName: string;
   courierFirstName?: string | null;
   arrived?: boolean;
+  leftAtDoor?: boolean;
+  atDoor?: boolean;
 }) {
   switch (o.status) {
+    case "failed":
+      return "We couldn’t deliver this order";
     case "rejected":
       return `${o.restaurantName} couldn’t take this order`;
     case "cancelled":
       return "This order was cancelled";
     case "delivered":
-      return "Delivered. Enjoy!";
+      return o.leftAtDoor ? "Your food is at the door" : "Delivered. Enjoy!";
     case "picked_up":
-      return `${o.courierFirstName ?? "Your driver"} is on the way`;
+      return `${o.courierFirstName ?? "Your driver"} is ${o.atDoor ? "at your door" : "on the way"}`;
     case "placed":
       return `Waiting for ${o.restaurantName} to accept`;
     default:
@@ -1088,11 +1096,58 @@ function useOrder(id: string) {
     trpc.order.byId.queryOptions(
       { id },
       {
-        // Keep the screen live until the order is finished.
-        refetchInterval: (query) =>
-          FINISHED.includes(query.state.data?.status ?? "") ? false : 4000,
+        // Keep the screen live until the order is finished, and while a
+        // report is waiting for an answer.
+        refetchInterval: (query) => {
+          const now = query.state.data;
+          if (now?.problems.some((p) => p.status === "open")) return 15_000;
+          return FINISHED.includes(now?.status ?? "") ? false : 4000;
+        },
       },
     ),
+  );
+}
+
+/** The driver is at the door and the customer isn't answering. */
+function DoorWait({
+  driver,
+  wait,
+  onChat,
+}: {
+  driver: string;
+  wait: NonNullable<OrderDelivery["doorWait"]>;
+  onChat: () => void;
+}) {
+  const now = useNow();
+  const over = now >= wait.until.getTime();
+  return (
+    <Card className="gap-3">
+      <View
+        accessible
+        accessibilityRole="alert"
+        accessibilityLiveRegion="polite"
+        className="gap-1"
+      >
+        <Text className="text-foreground text-lg font-bold">
+          {wait.answered
+            ? `${driver} is at your door`
+            : `${driver} is at your door and can’t reach you`}
+        </Text>
+        <Body>
+          {wait.answered
+            ? `${driver} has your message. Please go and meet them.`
+            : over
+              ? `The time to answer is up, so ${driver} may leave your food at the door.`
+              : `Please answer or message by ${timeOf(wait.until)}. After that ${driver} may leave your food at the door.`}
+        </Body>
+      </View>
+      {over || wait.answered ? null : (
+        <Text className="text-foreground text-3xl font-bold">
+          {countdown(wait.until, now)}
+        </Text>
+      )}
+      <Button label={`Message ${driver}`} onPress={onChat} />
+    </Card>
   );
 }
 
@@ -1116,6 +1171,7 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
       onError: (e) => Alert.alert("That didn’t work", errorText(e)),
     }),
   );
+  const [reporting, setReporting] = useState(false);
   if (q.isLoading) return <Spinner />;
   if (!o) {
     return (
@@ -1124,7 +1180,9 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
       </View>
     );
   }
-  const stopped = o.status === "rejected" || o.status === "cancelled";
+  const failed = o.status === "failed";
+  const stopped = failed || o.status === "rejected" || o.status === "cancelled";
+  const driver = o.delivery?.courierFirstName ?? "Your driver";
   const reached = STEPS.findIndex((s) => s.status === o.status);
   const stopNote = [...o.events]
     .reverse()
@@ -1151,7 +1209,19 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
 
   return (
     <ScrollView contentContainerStyle={scrollContent}>
-      {!stopped && o.estimatedReadyAt && reached < 2 ? (
+      {o.delivery?.doorWait ? (
+        <DoorWait driver={driver} wait={o.delivery.doorWait} onChat={onChat} />
+      ) : null}
+      {o.delivery?.leftAtDoor ? (
+        <Notice>
+          {`${driver} couldn’t reach you, so your food was left at the door at ${timeOf(o.delivery.deliveredAt)}.`}
+        </Notice>
+      ) : null}
+      {o.delayMinutes ? (
+        <Notice>
+          {`${o.restaurant.name} needs about ${o.delayMinutes} more minutes. Your food should be ready around ${timeOf(o.estimatedReadyAt)}, and then it comes to you.`}
+        </Notice>
+      ) : !stopped && o.estimatedReadyAt && reached < 2 ? (
         <Chip tone="amber">
           {`Ready for pickup around ${timeOf(o.estimatedReadyAt)}`}
         </Chip>
@@ -1210,7 +1280,7 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
         <DriverMap delivery={o.delivery} restaurantName={o.restaurant.name} />
       ) : null}
 
-      {o.chat.open ? (
+      {o.chat.open && !o.delivery?.doorWait ? (
         <Button
           label={
             o.chat.unread > 0
@@ -1222,7 +1292,11 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
         />
       ) : null}
 
-      {stopped ? (
+      {failed ? (
+        <Notice>
+          {`${failedText(o.delivery?.failReason ?? null, driver, stopNote)} We’re sorry. You get everything back: you were not charged, and the ${formatCents(t.holdCents)} held on your card was released. There is nothing you need to do.`}
+        </Notice>
+      ) : stopped ? (
         <Notice>
           {stopNote === NO_ANSWER_REASON
             ? `${stopNote} `
@@ -1285,6 +1359,31 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
           })}
         </Card>
       )}
+
+      <ProblemReports problems={o.problems} />
+      {o.canReportProblem ? (
+        <Card className="gap-3">
+          <View className="gap-0.5">
+            <Text className="text-foreground text-lg font-bold">
+              {o.problems.length > 0
+                ? "Is something else wrong?"
+                : "Was something wrong?"}
+            </Text>
+            <Muted className="text-base">
+              Tell us within 48 hours of delivery and we’ll look at it.
+            </Muted>
+          </View>
+          <Button
+            label="Report a problem"
+            variant="ghost"
+            className="h-12"
+            onPress={() => setReporting(true)}
+          />
+        </Card>
+      ) : null}
+      {reporting ? (
+        <ReportProblem order={o} onClose={() => setReporting(false)} />
+      ) : null}
 
       {o.canCancel && !o.noDriverNotice && !o.noAnswerNotice ? (
         <Button
@@ -1350,6 +1449,19 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
                 value={formatCents(t.totalCents)}
                 strong
               />
+              {t.refundedCents > 0 ? (
+                <>
+                  <Row
+                    label="Refunded to your card"
+                    value={formatCents(-t.refundedCents)}
+                  />
+                  <Row
+                    label="You paid in the end"
+                    value={formatCents(t.totalCents - t.refundedCents)}
+                    strong
+                  />
+                </>
+              ) : null}
               {t.holdCents > t.totalCents ? (
                 <Muted>
                   {formatCents(t.holdCents)} was held at checkout, so{" "}
@@ -1456,7 +1568,7 @@ function OrderList({ onOpen }: { onOpen: (id: string) => void }) {
                 tone={
                   o.status === "delivered"
                     ? "gray"
-                    : o.status === "rejected" || o.status === "cancelled"
+                    : ["rejected", "cancelled", "failed"].includes(o.status)
                       ? "amber"
                       : "green"
                 }
@@ -1467,11 +1579,13 @@ function OrderList({ onOpen }: { onOpen: (id: string) => void }) {
                     ? "Not accepted"
                     : o.status === "cancelled"
                       ? "Cancelled"
-                      : o.status === "picked_up"
-                        ? "On its way"
-                        : o.status === "placed"
-                          ? "Sent"
-                          : "Being prepared"}
+                      : o.status === "failed"
+                        ? "Not delivered"
+                        : o.status === "picked_up"
+                          ? "On its way"
+                          : o.status === "placed"
+                            ? "Sent"
+                            : "Being prepared"}
               </Chip>
             </View>
           </Card>
@@ -1724,6 +1838,8 @@ function OrderScreen({
                   restaurantName: o.restaurant.name,
                   courierFirstName: o.delivery?.courierFirstName,
                   arrived: !!o.delivery?.arrivedAt,
+                  leftAtDoor: o.delivery?.leftAtDoor,
+                  atDoor: !!o.delivery?.doorWait,
                 })
             : "Your order"
         }

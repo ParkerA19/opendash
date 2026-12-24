@@ -8,6 +8,7 @@ import {
   cardCostCents,
   computeTotals,
   deliveryPriceCents,
+  errorText,
   formatCents,
   formulaPayCents,
   VEHICLE_LABEL,
@@ -50,6 +51,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
     offerSeconds: String(coop.offerSeconds),
     openToAllMinutes: String(coop.openToAllSeconds / 60),
     noDriverMinutes: String(coop.noDriverNoticeSeconds / 60),
+    noAnswerMinutes: String(coop.restaurantNoticeSeconds / 60),
     dispatchLeadMinutes: String(coop.dispatchLeadMinutes),
   });
   const [passFee, setPassFee] = useState(coop.passProcessingFee);
@@ -122,6 +124,8 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
           openToAllSeconds: Math.round(Number(f.openToAllMinutes) * 60) || 0,
           noDriverNoticeSeconds:
             Math.round(Number(f.noDriverMinutes) * 60) || 0,
+          restaurantNoticeSeconds:
+            Math.round(Number(f.noAnswerMinutes) * 60) || 0,
           dispatchLeadMinutes: whole(f.dispatchLeadMinutes),
           cookAfterMatch,
         });
@@ -197,8 +201,13 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
       </Card>
 
       <Card>
-        <h2 className="text-lg font-bold">Offering deliveries</h2>
+        <h2 className="text-lg font-bold">Waiting and offering deliveries</h2>
         <div className="mt-4 grid gap-4 sm:grid-cols-3">
+          {money(
+            "Minutes a restaurant has to answer",
+            "noAnswerMinutes",
+            "Then the customer can keep waiting or cancel. After twice this long the order is cancelled and refunded.",
+          )}
           {money(
             "Seconds a driver has to answer",
             "offerSeconds",
@@ -206,7 +215,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
           )}
           {money("Minutes until every driver can see it", "openToAllMinutes")}
           {money(
-            "Minutes until the customer is told",
+            "Minutes without a driver until the customer is told",
             "noDriverMinutes",
             "They can then keep waiting or cancel and pay nothing.",
           )}
@@ -231,7 +240,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
         </div>
       </Card>
 
-      {save.error ? <Notice tone="red">{save.error.message}</Notice> : null}
+      {save.error ? <Notice tone="red">{errorText(save.error)}</Notice> : null}
       <div className="flex items-center gap-3">
         <Button type="submit" disabled={save.isPending}>
           Save settings
@@ -349,7 +358,7 @@ function AddRestaurant({ onClose }: { onClose: () => void }) {
         </Field>
         {add.error ? (
           <div className="sm:col-span-6">
-            <Notice tone="red">{add.error.message}</Notice>
+            <Notice tone="red">{errorText(add.error)}</Notice>
           </div>
         ) : null}
         <div className="flex justify-end gap-2 sm:col-span-6">
@@ -413,7 +422,7 @@ function InviteCourier({ onClose }: { onClose: () => void }) {
           </select>
         </Field>
         {invite.error ? (
-          <Notice tone="red">{invite.error.message}</Notice>
+          <Notice tone="red">{errorText(invite.error)}</Notice>
         ) : null}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>
@@ -494,10 +503,10 @@ function SetupView() {
               </span>
               {c.activeOrderNumber ? (
                 <Chip tone="green">On order #{c.activeOrderNumber}</Chip>
-              ) : c.state === "offline" ? (
-                <Chip>Offline</Chip>
-              ) : (
+              ) : c.online ? (
                 <Chip tone="green">Online</Chip>
+              ) : (
+                <Chip>Offline</Chip>
               )}
             </li>
           ))}

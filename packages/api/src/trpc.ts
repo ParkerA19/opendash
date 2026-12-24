@@ -6,6 +6,7 @@ import type { Auth } from "@opendash/auth";
 import { db } from "@opendash/db/client";
 
 import { applyInvites, getRoles } from "./lib/access";
+import { PriceChangedError } from "./lib/errors";
 
 /**
  * The context every request gets: the database and, when the person is signed
@@ -36,6 +37,8 @@ const t = initTRPC.context<Context>().create({
         error.cause instanceof ZodError
           ? z.flattenError(error.cause as ZodError<Record<string, unknown>>)
           : null,
+      /** Set when an order was refused because it now costs more. */
+      priceChanged: error.cause instanceof PriceChangedError,
     },
   }),
 });

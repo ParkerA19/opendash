@@ -172,7 +172,156 @@ export function tipForPercent(subtotalCents: number, percent: number): number {
   return Math.round((subtotalCents * percent) / 100);
 }
 
+/** The most the tip box takes. */
+export const MAX_TIP_CENTS = 20000;
+
+/** Reads a typed tip. Leaving the box empty is not the same as tipping 0. */
+export function parseTip(
+  text: string,
+): { cents: number; error: null } | { cents: null; error: string } {
+  const typed = text.trim().replace(/^\$/, "");
+  if (typed === "") {
+    return { cents: null, error: "Enter a tip, or 0 for no tip." };
+  }
+  if (!/^(\d+\.?\d{0,2}|\.\d{1,2})$/.test(typed)) {
+    return { cents: null, error: "Enter the tip as a number, such as 4.50." };
+  }
+  const cents = Math.round(Number(typed) * 100);
+  if (cents > MAX_TIP_CENTS) {
+    return {
+      cents: null,
+      error: `The most you can tip here is $${MAX_TIP_CENTS / 100}.`,
+    };
+  }
+  return { cents, error: null };
+}
+
+// ------------------------------------------------------------------- Cart
+
+/** The most of one dish, with the same choices, in one order. */
+export const MAX_QUANTITY = 20;
+
+/**
+ * A key for one checkout. Sending the same key again returns the order that
+ * was already placed, so it only has to be different each time, not secret.
+ */
+export function newCheckoutKey(): string {
+  const part = () => Math.random().toString(36).slice(2, 12).padEnd(10, "0");
+  return `${Date.now().toString(36)}-${part()}-${part()}`;
+}
+
+/** Brings the prices saved in a cart up to date with the menu. */
+export function repriceLines<
+  T extends { menuItemId: string; optionIds: string[]; unitPriceCents: number },
+>(
+  lines: T[],
+  items: {
+    id: string;
+    priceCents: number;
+    optionGroups: { options: { id: string; extraCents: number }[] }[];
+  }[],
+): T[] {
+  return lines.map((line) => {
+    const item = items.find((i) => i.id === line.menuItemId);
+    if (!item) return line;
+    const extras = item.optionGroups
+      .flatMap((g) => g.options)
+      .filter((o) => line.optionIds.includes(o.id))
+      .reduce((sum, o) => sum + o.extraCents, 0);
+    return { ...line, unitPriceCents: item.priceCents + extras };
+  });
+}
+
+// ------------------------------------------------------------------- Time
+
+/** Where OpenDash runs. Opening hours and "today" follow this clock. */
+export const TIME_ZONE = "America/New_York";
+
+/** The day of the week in the launch city, with Sunday as 0. */
+export function localWeekday(at: Date = new Date()): number {
+  const day = new Intl.DateTimeFormat("en-US", {
+    timeZone: TIME_ZONE,
+    weekday: "short",
+  }).format(at);
+  return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(day);
+}
+
+// ----------------------------------------------------------------- Errors
+
+const FIELD_NAMES: Record<string, string> = {
+  dropoff: "delivery address",
+  address: "address",
+  line1: "street address",
+  line2: "apartment or unit",
+  city: "city",
+  state: "state",
+  postalCode: "ZIP code",
+  name: "name",
+  phone: "phone number",
+  email: "email address",
+  staffEmail: "email address",
+  tipCents: "tip",
+  lines: "items in your cart",
+  note: "note",
+  notes: "note for the driver",
+  body: "message",
+  label: "name for this address",
+  reason: "reason",
+  description: "description",
+  priceCents: "price",
+  groups: "choices",
+  hours: "opening hours",
+  prepMinutes: "minutes to prepare an order",
+  readyInMinutes: "ready time",
+};
+
+/**
+ * One plain sentence for an error from the server. Input that failed a check
+ * comes back as a list of fields, which nobody should have to read raw.
+ */
+export function errorText(error: unknown): string {
+  const e = (error ?? {}) as {
+    message?: string;
+    data?: {
+      code?: string;
+      zodError?: {
+        formErrors?: string[];
+        fieldErrors?: Record<string, string[] | undefined>;
+      } | null;
+    } | null;
+  };
+  const zod = e.data?.zodError;
+  if (zod) {
+    const [field, messages] = Object.entries(zod.fieldErrors ?? {})[0] ?? [];
+    const message = messages?.[0] ?? zod.formErrors?.[0];
+    // Messages we wrote ourselves are already sentences.
+    if (message && !/^(Invalid|Too (small|big)|Unrecognized)/.test(message)) {
+      return message;
+    }
+    const label = field ? FIELD_NAMES[field] : undefined;
+    return label
+      ? `Check the ${label} and try again.`
+      : "Something you entered isn’t right. Check it and try again.";
+  }
+  if (e.data?.code === "INTERNAL_SERVER_ERROR") {
+    return "Something went wrong on our side. Try again in a moment.";
+  }
+  const message = e.message ?? "";
+  if (!e.data && /fetch|network|load failed|json/i.test(message)) {
+    return "We couldn’t reach OpenDash. Check your connection and try again.";
+  }
+  // An error without its own words carries only a code, such as NOT_FOUND.
+  if (!message || /^[A-Z_]+$/.test(message)) {
+    return "That didn’t work. Refresh and try again.";
+  }
+  return message;
+}
+
 // --------------------------------------------------------------- Statuses
+
+/** What the customer reads when a restaurant never answered. */
+export const NO_ANSWER_REASON =
+  "The restaurant didn't answer, so we cancelled your order and you were not charged.";
 
 export const ORDER_STATUS_LABEL = {
   pending_payment: "Waiting for payment",
@@ -214,7 +363,7 @@ export type AddressInput = z.infer<typeof AddressInput>;
 
 export const CartLineInput = z.object({
   menuItemId: z.uuid(),
-  quantity: z.number().int().min(1).max(20),
+  quantity: z.number().int().min(1).max(MAX_QUANTITY),
   optionIds: z.array(z.uuid()).max(20).default([]),
   note: z.string().trim().max(140).optional(),
 });
@@ -224,7 +373,11 @@ export const PlaceOrderInput = z.object({
   restaurantId: z.uuid(),
   lines: z.array(CartLineInput).min(1).max(40),
   dropoff: AddressInput,
-  tipCents: z.number().int().min(0).max(20000),
+  tipCents: z.number().int().min(0).max(MAX_TIP_CENTS),
+  /** The "at most" total on the screen. The order is refused if it costs more. */
+  expectedTotalCents: z.number().int().min(0),
+  /** From newCheckoutKey(). The same key never makes a second order. */
+  idempotencyKey: z.string().min(16).max(64),
   name: z.string().trim().min(1).max(80),
   phone: z.string().trim().min(7).max(20),
   note: z.string().trim().max(240).optional(),

@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 
-import { and, asc, eq, inArray, isNull, lte, or } from "@opendash/db";
+import { and, asc, eq, gte, inArray, isNull, lte, or, sql } from "@opendash/db";
 import {
   coop,
   courierProfile,
@@ -11,15 +11,33 @@ import {
 import { straightLineMiles } from "@opendash/validators";
 
 import type { Db, DbOrTx, Tx } from "./db";
+import { brokeUnique } from "./errors";
 import { assignCourierLedger, moveDelivery } from "./flow";
+
+/**
+ * The app checks in every few seconds while it is open, with or without
+ * location access. A driver not heard from for this long has closed it or
+ * lost signal, so an offer would only run out on them.
+ */
+const DRIVER_SEEN_MS = 2 * 60 * 1000;
+
+/** Whether a driver is online and their phone is still checking in. */
+export function isOnline(p: { state: string; lastSeenAt: Date | null }) {
+  return (
+    p.state !== "offline" &&
+    p.lastSeenAt != null &&
+    Date.now() - p.lastSeenAt.getTime() <= DRIVER_SEEN_MS
+  );
+}
 
 /**
  * Finding a driver. Each delivery is offered to one driver at a time,
  * closest first, each with a short time to answer. After a while every
  * online driver can also see it and take it.
  *
- * There is no background worker yet, so this runs whenever a driver's,
- * customer's or kitchen's screen refreshes. It is safe to run often.
+ * This runs every few seconds in the background (see tick.ts) and whenever a
+ * driver's, customer's or kitchen's screen refreshes. It is safe to run often
+ * and from several places at once.
  */
 export async function advanceMatching(db: Db, coopId: string) {
   const settings = await db.query.coop.findFirst({
@@ -38,7 +56,18 @@ export async function advanceMatching(db: Db, coopId: string) {
       ),
     );
 
+  const anyOpen = await db.query.delivery.findFirst({
+    where: and(eq(delivery.coopId, coopId), eq(delivery.status, "open")),
+    columns: { id: true },
+  });
+  if (!anyOpen) return;
+
   await db.transaction(async (tx) => {
+    // One run at a time per operator, or two could offer the same driver
+    // different deliveries at once. Released when the transaction ends.
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${`matching:${coopId}`}))`,
+    );
     const waiting = await tx
       .select()
       .from(delivery)
@@ -58,6 +87,10 @@ export async function advanceMatching(db: Db, coopId: string) {
         where: and(
           eq(courierProfile.coopId, coopId),
           eq(courierProfile.state, "available"),
+          gte(
+            courierProfile.lastSeenAt,
+            new Date(now.getTime() - DRIVER_SEEN_MS),
+          ),
         ),
       }),
       tx.query.deliveryOffer.findMany({
@@ -143,15 +176,15 @@ export async function claimDelivery(
     note?: string;
   },
 ) {
-  if (await activeDelivery(tx, input.courierId)) {
-    throw new TRPCError({
+  const alreadyBusy = () =>
+    new TRPCError({
       code: "PRECONDITION_FAILED",
       message:
         input.actorId === input.courierId
           ? "Finish your current delivery first."
           : "That driver is already on a delivery.",
     });
-  }
+  if (await activeDelivery(tx, input.courierId)) throw alreadyBusy();
   const now = new Date();
   const job = await moveDelivery(tx, {
     deliveryId: input.deliveryId,
@@ -160,6 +193,13 @@ export async function claimDelivery(
     actorId: input.actorId,
     note: input.note,
     set: { courierId: input.courierId, claimedAt: now },
+  }).catch((error: unknown) => {
+    // Two accepts at the same moment both pass the check above. The database
+    // only lets one of them through.
+    if (brokeUnique(error, "delivery_one_active_per_courier")) {
+      throw alreadyBusy();
+    }
+    throw error;
   });
   await tx
     .update(deliveryOffer)

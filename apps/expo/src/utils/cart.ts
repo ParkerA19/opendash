@@ -1,5 +1,11 @@
 import { useSyncExternalStore } from "react";
 
+import {
+  MAX_QUANTITY,
+  newCheckoutKey,
+  repriceLines,
+} from "@opendash/validators";
+
 export interface CartLine {
   key: string;
   menuItemId: string;
@@ -17,6 +23,11 @@ export interface Cart {
   /** A note for the kitchen about the whole order. */
   note: string;
   lines: CartLine[];
+  /**
+   * Sent with the order so a retry can't place it twice. Dropped when what is
+   * in the cart changes.
+   */
+  checkoutKey?: string;
 }
 
 /**
@@ -60,9 +71,12 @@ export function useCart(owner: string) {
     const existing = base.lines.find((l) => l.key === key);
     write(owner, {
       ...base,
+      checkoutKey: undefined,
       lines: existing
         ? base.lines.map((l) =>
-            l.key === key ? { ...l, quantity: l.quantity + 1 } : l,
+            l.key === key
+              ? { ...l, quantity: Math.min(MAX_QUANTITY, l.quantity + 1) }
+              : l,
           )
         : [...base.lines, { ...line, key, quantity: 1 }],
     });
@@ -73,8 +87,13 @@ export function useCart(owner: string) {
     if (!current) return;
     write(owner, {
       ...current,
+      checkoutKey: undefined,
       lines: current.lines
-        .map((l) => (l.key === key ? { ...l, quantity } : l))
+        .map((l) =>
+          l.key === key
+            ? { ...l, quantity: Math.min(MAX_QUANTITY, quantity) }
+            : l,
+        )
         .filter((l) => l.quantity > 0),
     });
   }
@@ -84,12 +103,30 @@ export function useCart(owner: string) {
     if (current) write(owner, { ...current, note });
   }
 
+  /** Brings saved prices up to date after the menu changed. */
+  function reprice(items: Parameters<typeof repriceLines>[1]) {
+    const current = carts.get(owner);
+    if (current)
+      write(owner, { ...current, lines: repriceLines(current.lines, items) });
+  }
+
+  /** The key for this checkout: the same one until the cart changes. */
+  function checkoutKey() {
+    const current = carts.get(owner);
+    if (current?.checkoutKey) return current.checkoutKey;
+    const key = newCheckoutKey();
+    if (current) write(owner, { ...current, checkoutKey: key });
+    return key;
+  }
+
   const lines = cart?.lines ?? [];
   return {
     cart,
     add,
     setQuantity,
     setNote,
+    reprice,
+    checkoutKey,
     clear: () => write(owner, null),
     subtotalCents: lines.reduce(
       (sum, l) => sum + l.unitPriceCents * l.quantity,

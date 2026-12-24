@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
 import { cn } from "@opendash/ui";
-import { formatCents } from "@opendash/validators";
+import { formatCents, localWeekday, MAX_QUANTITY } from "@opendash/validators";
 
 import { useCart } from "~/components/cart";
 import { Page } from "~/components/header";
@@ -41,7 +41,7 @@ function clock(time: string) {
 }
 
 function todayHours(hours: NonNullable<Restaurant["hours"]>) {
-  const h = hours[new Date().getDay()];
+  const h = hours[localWeekday()];
   return h ? `Open today ${clock(h[0])} to ${clock(h[1])}` : "Closed today";
 }
 
@@ -179,12 +179,18 @@ function CartPanel({ restaurant }: { restaurant: Restaurant }) {
                       <button
                         type="button"
                         aria-label={`One more ${l.name}`}
-                        className="hover:bg-muted size-7 rounded-md border"
+                        disabled={l.quantity >= MAX_QUANTITY}
+                        className="hover:bg-muted size-7 rounded-md border disabled:cursor-not-allowed disabled:opacity-40"
                         onClick={() => setQuantity(l.key, l.quantity + 1)}
                       >
                         +
                       </button>
                     </div>
+                    {l.quantity >= MAX_QUANTITY ? (
+                      <p className="text-muted-foreground mt-1 text-xs">
+                        {MAX_QUANTITY} is the most of one dish per order.
+                      </p>
+                    ) : null}
                   </div>
                   <span className="tabular-nums">
                     {formatCents(l.unitPriceCents * l.quantity)}
@@ -316,8 +322,7 @@ export default function RestaurantPage(props: {
             {!r.isOpen ? (
               <div className="mt-4">
                 <Notice tone="amber">
-                  {r.name} is not taking orders right now. You can still look at
-                  the menu.
+                  {r.closedMessage} You can still look at the menu.
                 </Notice>
               </div>
             ) : null}

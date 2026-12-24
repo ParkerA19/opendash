@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 
-import { and, eq, isNull, sql } from "@opendash/db";
+import { and, asc, eq, isNull, sql } from "@opendash/db";
 import {
   coopMember,
   courierProfile,
@@ -31,9 +31,20 @@ export async function applyInvites(
 
   for (const inv of pending) {
     if (inv.role === "restaurant_staff" && inv.restaurantId) {
+      // The first person in, whom the operator invited, runs the restaurant.
+      const owner = await db.query.restaurantStaff.findFirst({
+        where: and(
+          eq(restaurantStaff.restaurantId, inv.restaurantId),
+          eq(restaurantStaff.role, "owner"),
+        ),
+      });
       await db
         .insert(restaurantStaff)
-        .values({ userId: user.id, restaurantId: inv.restaurantId })
+        .values({
+          userId: user.id,
+          restaurantId: inv.restaurantId,
+          role: owner ? "staff" : "owner",
+        })
         .onConflictDoNothing();
     } else if (inv.role === "courier") {
       await db
@@ -58,6 +69,31 @@ export async function applyInvites(
       .update(invite)
       .set({ acceptedAt: new Date() })
       .where(eq(invite.id, inv.id));
+  }
+}
+
+/**
+ * Takes someone off every restaurant they work for, for when they delete
+ * their account. Where that leaves staff without an owner, whoever has been
+ * there longest becomes the owner, so somebody can still manage the rest.
+ */
+export async function leaveRestaurants(db: DbOrTx, userId: string) {
+  const left = await db
+    .delete(restaurantStaff)
+    .where(eq(restaurantStaff.userId, userId))
+    .returning();
+  for (const { restaurantId } of left.filter((s) => s.role === "owner")) {
+    const rest = await db.query.restaurantStaff.findMany({
+      where: eq(restaurantStaff.restaurantId, restaurantId),
+      orderBy: asc(restaurantStaff.createdAt),
+    });
+    const next = rest[0];
+    if (next && !rest.some((s) => s.role === "owner")) {
+      await db
+        .update(restaurantStaff)
+        .set({ role: "owner" })
+        .where(eq(restaurantStaff.id, next.id));
+    }
   }
 }
 
@@ -103,6 +139,7 @@ export async function getRoles(db: DbOrTx, userId: string) {
       name: s.restaurant.name,
       slug: s.restaurant.slug,
       coopId: s.restaurant.coopId,
+      role: s.role,
     })),
   };
 }
@@ -114,7 +151,7 @@ export function requireAdminCoop(roles: Roles): string {
   if (!first) {
     throw new TRPCError({
       code: "FORBIDDEN",
-      message: "Only a co-op admin can do this.",
+      message: "Only the operator can do this.",
     });
   }
   return first.coopId;
@@ -124,7 +161,7 @@ export function requireCourier(roles: Roles) {
   if (!roles.courier) {
     throw new TRPCError({
       code: "FORBIDDEN",
-      message: "Only a courier can do this.",
+      message: "Only a driver can do this.",
     });
   }
   return roles.courier;

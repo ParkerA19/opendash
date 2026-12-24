@@ -13,7 +13,12 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 
 import {
   computeTotals,
+  errorText,
   formatCents,
+  localWeekday,
+  MAX_QUANTITY,
+  NO_ANSWER_REASON,
+  parseTip,
   TIP_PERCENTS,
   tipForPercent,
   VEHICLE_LABEL,
@@ -395,24 +400,24 @@ function Menu({
           .reduce((sum, l) => sum + l.quantity, 0)
       : 0;
   const showBar = cart?.restaurantId === r.id && count > 0;
+  const today = localWeekday();
 
   return (
     <>
       <ScrollView contentContainerStyle={scrollContent}>
         {r.isOpen ? null : (
           <Notice>
-            {r.name} isn’t taking orders right now. You can still look at the
-            menu.
+            {`${r.closedMessage ?? ""} You can still look at the menu.`}
           </Notice>
         )}
         <View className="gap-1">
           {r.description ? <Body>{r.description}</Body> : null}
           <Muted>
             {r.line1}, {r.city}
-            {r.hours?.[new Date().getDay()]
-              ? ` · Open today ${clock(r.hours[new Date().getDay()]?.[0] ?? "")} to ${clock(r.hours[new Date().getDay()]?.[1] ?? "")}`
+            {r.hours?.[today]
+              ? ` · Open today ${clock(r.hours[today][0])} to ${clock(r.hours[today][1])}`
               : r.hours
-                ? ` · Closed on ${WEEKDAYS[new Date().getDay()]}`
+                ? ` · Closed on ${WEEKDAYS[today]}`
                 : ""}
           </Muted>
         </View>
@@ -534,6 +539,9 @@ function Cart({
                   <Muted>{l.optionNames.join(", ")}</Muted>
                 ) : null}
                 <Muted>{formatCents(l.unitPriceCents * l.quantity)}</Muted>
+                {l.quantity >= MAX_QUANTITY ? (
+                  <Muted>{MAX_QUANTITY} is the most per order.</Muted>
+                ) : null}
               </View>
               <View className="border-border flex-row items-center rounded-full border">
                 <Pressable
@@ -559,8 +567,11 @@ function Cart({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`One more ${l.name}`}
+                  accessibilityState={{ disabled: l.quantity >= MAX_QUANTITY }}
+                  disabled={l.quantity >= MAX_QUANTITY}
                   onPress={() => setQuantity(l.key, l.quantity + 1)}
                   style={{
+                    opacity: l.quantity >= MAX_QUANTITY ? 0.35 : 1,
                     width: 44,
                     height: 44,
                     alignItems: "center",
@@ -611,7 +622,8 @@ function Checkout({
   onPlaced: (orderId: string) => void;
   onBrowse: () => void;
 }) {
-  const { cart, clear, subtotalCents } = useCart(cartOwner);
+  const { cart, clear, subtotalCents, reprice, checkoutKey } =
+    useCart(cartOwner);
   const saved = useQuery(trpc.me.addresses.queryOptions());
   const d = me.lastDropoff;
   const [form, setForm] = useState({
@@ -628,9 +640,11 @@ function Checkout({
     setForm((f) => ({ ...f, [key]: text }));
   const [tip, setTip] = useState<Tip>(15);
   const [otherTip, setOtherTip] = useState("");
+  // Null until a typed tip makes sense, so it never quietly becomes $0.
+  const typedTip = tip === "other" ? parseTip(otherTip) : null;
   const tipCents =
     tip === "other"
-      ? Math.max(0, Math.round(Number(otherTip) * 100) || 0)
+      ? (typedTip?.cents ?? null)
       : tipForPercent(subtotalCents, tip);
 
   const addressReady =
@@ -643,9 +657,17 @@ function Checkout({
           ? { line1: form.line1.trim(), postalCode: form.postalCode.trim() }
           : undefined,
       },
-      { enabled: !!cart, placeholderData: (prev) => prev },
+      {
+        enabled: !!cart,
+        placeholderData: (prev) => prev,
+        // Notices when the restaurant closes while this screen is open.
+        refetchInterval: 30_000,
+      },
     ),
   );
+  // The old address's price stays on screen while the new one loads, but
+  // nobody can order at it.
+  const repricing = quote.isPlaceholderData;
 
   const place = useMutation(
     trpc.order.place.mutationOptions({
@@ -656,6 +678,25 @@ function Checkout({
         });
         void queryClient.invalidateQueries({ queryKey: trpc.me.pathKey() });
         onPlaced(order.id);
+      },
+      // The button stays busy until this is done, so the next press is at the
+      // new total.
+      onError: async (error) => {
+        if (error.data?.priceChanged && cart) {
+          const [menu] = await Promise.all([
+            queryClient
+              .fetchQuery(
+                trpc.restaurant.bySlug.queryOptions({
+                  slug: cart.restaurantSlug,
+                }),
+              )
+              .catch(() => null),
+            quote.refetch(),
+          ]);
+          if (menu) reprice(menu.categories.flatMap((c) => c.items));
+        } else {
+          await quote.refetch();
+        }
       },
     }),
   );
@@ -670,14 +711,16 @@ function Checkout({
   }
 
   const q = quote.data;
-  const totals = q
-    ? computeTotals({
-        subtotalCents,
-        deliveryFeeCents: q.deliveryFeeCents,
-        tipCents,
-        fees: q.fees,
-      })
-    : null;
+  const totals =
+    q && tipCents != null
+      ? computeTotals({
+          subtotalCents,
+          deliveryFeeCents: q.deliveryFeeCents,
+          tipCents,
+          fees: q.fees,
+        })
+      : null;
+  const closed = q?.closedMessage ?? null;
   const backCents = q ? q.deliveryFeeCents - q.driverPayCents : 0;
   const missing =
     form.line1.trim().length < 3
@@ -690,7 +733,9 @@ function Checkout({
           ? "Add your name"
           : form.phone.trim().length < 7
             ? "Add a phone number"
-            : null;
+            : tipCents == null
+              ? "Enter a tip"
+              : null;
   const usingSaved = (a: SavedAddress) =>
     a.line1 === form.line1 && a.postalCode === form.postalCode;
 
@@ -703,6 +748,11 @@ function Checkout({
         contentContainerStyle={scrollContent}
         keyboardShouldPersistTaps="handled"
       >
+        {closed ? (
+          <Notice>
+            {`${closed} Your cart stays here while the app is open.`}
+          </Notice>
+        ) : null}
         <Card className="gap-3">
           <Text className="text-foreground text-lg font-bold">
             Where should it go?
@@ -815,13 +865,28 @@ function Checkout({
             onChange={setTip}
           />
           {tip === "other" ? (
-            <Field
-              label="Tip in dollars (0 for no tip)"
-              value={otherTip}
-              onChangeText={setOtherTip}
-              keyboardType="decimal-pad"
-              placeholder="0.00"
-            />
+            <View className="gap-1">
+              <Field
+                label="Tip in dollars (0 for no tip)"
+                value={otherTip}
+                onChangeText={setOtherTip}
+                keyboardType="decimal-pad"
+                placeholder="0.00"
+                autoFocus
+              />
+              {typedTip?.error ? (
+                <Text
+                  accessibilityLiveRegion="polite"
+                  className={
+                    otherTip
+                      ? "text-destructive text-sm"
+                      : "text-muted-foreground text-sm"
+                  }
+                >
+                  {typedTip.error}
+                </Text>
+              ) : null}
+            </View>
           ) : null}
         </Card>
 
@@ -867,6 +932,15 @@ function Checkout({
               fee is what the card company charges.
             </Muted>
           </Card>
+        ) : quote.error && !q ? (
+          <Card className="gap-3">
+            <Body>We couldn’t work out the delivery price.</Body>
+            <Button
+              label="Try again"
+              variant="ghost"
+              onPress={() => void quote.refetch()}
+            />
+          </Card>
         ) : null}
 
         {place.error ? (
@@ -874,22 +948,32 @@ function Checkout({
             accessibilityRole="alert"
             className="text-destructive text-base"
           >
-            {place.error.message}
+            {errorText(place.error)}
+            {place.error.data?.priceChanged && totals
+              ? ` It is now ${formatCents(totals.totalCents)} at most. Press the button again if that’s fine.`
+              : ""}
           </Text>
         ) : null}
       </ScrollView>
       <View className="border-border border-t px-5 pt-3 pb-2">
         <Button
           label={
-            missing ??
-            (totals
-              ? `Place order · ${formatCents(totals.totalCents)}`
-              : "Place order")
+            closed
+              ? "Closed right now"
+              : (missing ??
+                (repricing
+                  ? "Updating the price…"
+                  : totals
+                    ? `Place order · ${formatCents(totals.totalCents)}`
+                    : "Place order"))
           }
           busy={place.isPending}
-          disabled={!!missing || !totals}
-          onPress={() =>
+          disabled={!!missing || !totals || repricing || !!closed}
+          onPress={() => {
+            if (!totals || tipCents == null) return;
             place.mutate({
+              expectedTotalCents: totals.totalCents,
+              idempotencyKey: checkoutKey(),
               restaurantId: cart.restaurantId,
               lines: cart.lines.map((l) => ({
                 menuItemId: l.menuItemId,
@@ -908,8 +992,8 @@ function Checkout({
               name: form.name,
               phone: form.phone,
               note: cart.note.trim() || undefined,
-            })
-          }
+            });
+          }}
         />
       </View>
     </KeyboardAvoidingView>
@@ -1020,11 +1104,17 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
   const cancel = useMutation(
     trpc.order.cancel.mutationOptions({
       onSuccess: refresh,
-      onError: (e) => Alert.alert("Couldn’t cancel", e.message),
+      onError: (e) => {
+        Alert.alert("Couldn’t cancel", errorText(e));
+        void refresh();
+      },
     }),
   );
   const keepWaiting = useMutation(
-    trpc.order.keepWaiting.mutationOptions({ onSuccess: refresh }),
+    trpc.order.keepWaiting.mutationOptions({
+      onSuccess: refresh,
+      onError: (e) => Alert.alert("That didn’t work", errorText(e)),
+    }),
   );
   if (q.isLoading) return <Spinner />;
   if (!o) {
@@ -1090,6 +1180,31 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
         </Card>
       ) : null}
 
+      {o.noAnswerNotice ? (
+        <Card className="gap-3">
+          <Text className="text-foreground text-lg font-bold">
+            {o.restaurant.name} hasn’t answered yet
+          </Text>
+          <Body>
+            You can keep waiting or cancel for a full refund.
+            {o.autoCancelAt
+              ? ` If they don’t answer by ${timeOf(o.autoCancelAt)}, we’ll cancel it for you and you won’t be charged.`
+              : ""}
+          </Body>
+          <Button
+            label="Keep waiting"
+            busy={keepWaiting.isPending}
+            onPress={() => keepWaiting.mutate({ id })}
+          />
+          <Button
+            label="Cancel for a full refund"
+            variant="ghost"
+            busy={cancel.isPending}
+            onPress={confirmCancel}
+          />
+        </Card>
+      ) : null}
+
       {o.delivery &&
       (o.delivery.status === "claimed" || o.delivery.status === "picked_up") ? (
         <DriverMap delivery={o.delivery} restaurantName={o.restaurant.name} />
@@ -1109,10 +1224,16 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
 
       {stopped ? (
         <Notice>
-          {stopNote ? `${stopNote}. ` : ""}
-          {o.refunded
-            ? `Nothing was charged. The ${formatCents(t.holdCents)} held on your card was released.`
-            : ""}
+          {stopNote === NO_ANSWER_REASON
+            ? `${stopNote} `
+            : stopNote
+              ? `${stopNote}. `
+              : ""}
+          {o.refunded && stopNote === NO_ANSWER_REASON
+            ? `The ${formatCents(t.holdCents)} held on your card was released.`
+            : o.refunded
+              ? `Nothing was charged. The ${formatCents(t.holdCents)} held on your card was released.`
+              : ""}
         </Notice>
       ) : (
         <Card className="gap-0">
@@ -1165,7 +1286,7 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
         </Card>
       )}
 
-      {o.canCancel && !o.noDriverNotice ? (
+      {o.canCancel && !o.noDriverNotice && !o.noAnswerNotice ? (
         <Button
           label="Cancel order"
           variant="ghost"
@@ -1468,7 +1589,7 @@ function AddressSheet({
             accessibilityRole="alert"
             style={{ color: "#B3261E", fontSize: 16 }}
           >
-            {save.error.message}
+            {errorText(save.error)}
           </Text>
         ) : null}
         <Button

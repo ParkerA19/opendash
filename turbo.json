@@ -48,6 +48,7 @@
   "globalEnv": [
     "POSTGRES_URL",
     "AUTH_DEV_OTP",
+    "CRON_SECRET",
     "AUTH_SECRET",
     "PORT"
   ],

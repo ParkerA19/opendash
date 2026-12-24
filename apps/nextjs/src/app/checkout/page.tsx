@@ -3,12 +3,14 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { cn } from "@opendash/ui";
 import {
   computeTotals,
+  errorText,
   formatCents,
+  parseTip,
   TIP_PERCENTS,
   tipForPercent,
 } from "@opendash/validators";
@@ -23,7 +25,8 @@ type Tip = (typeof TIP_PERCENTS)[number] | "other";
 function Checkout() {
   const trpc = useTRPC();
   const router = useRouter();
-  const { cart, subtotalCents, clear } = useCart();
+  const queryClient = useQueryClient();
+  const { cart, subtotalCents, clear, reprice, checkoutKey } = useCart();
   const me = useQuery(trpc.me.get.queryOptions());
   const saved = useQuery(
     trpc.me.addresses.queryOptions(undefined, { enabled: !!me.data }),
@@ -61,9 +64,11 @@ function Checkout() {
   }
   const [tip, setTip] = useState<Tip>(15);
   const [otherTip, setOtherTip] = useState("");
+  // Null until a typed tip makes sense, so it never quietly becomes $0.
+  const typedTip = tip === "other" ? parseTip(otherTip) : null;
   const tipCents =
     tip === "other"
-      ? Math.max(0, Math.round(Number(otherTip) * 100) || 0)
+      ? (typedTip?.cents ?? null)
       : tipForPercent(subtotalCents, tip);
   const addressReady =
     form.line1.trim().length >= 3 && form.postalCode.trim().length >= 3;
@@ -75,9 +80,17 @@ function Checkout() {
           ? { line1: form.line1.trim(), postalCode: form.postalCode.trim() }
           : undefined,
       },
-      { enabled: !!cart, placeholderData: (prev) => prev },
+      {
+        enabled: !!cart,
+        placeholderData: (prev) => prev,
+        // Notices when the restaurant closes while this page is open.
+        refetchInterval: 30_000,
+      },
     ),
   );
+  // The old address's price stays on screen while the new one loads, but
+  // nobody can order at it.
+  const repricing = quote.isPlaceholderData;
   const set =
     (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
       setForm((f) => ({ ...f, [key]: e.target.value }));
@@ -87,6 +100,26 @@ function Checkout() {
       onSuccess: (order) => {
         clear();
         router.push(`/orders/${order.id}`);
+      },
+      // The button stays busy until this is done, so the next press is at the
+      // new total.
+      onError: async (error) => {
+        if (error.data?.priceChanged && cart) {
+          const [menu] = await Promise.all([
+            queryClient
+              .fetchQuery({
+                ...trpc.restaurant.bySlug.queryOptions({
+                  slug: cart.restaurantSlug,
+                }),
+                staleTime: 0,
+              })
+              .catch(() => null),
+            quote.refetch(),
+          ]);
+          if (menu) reprice(menu.categories.flatMap((c) => c.items));
+        } else {
+          await quote.refetch();
+        }
       },
     }),
   );
@@ -102,14 +135,16 @@ function Checkout() {
   }
 
   const q = quote.data;
-  const totals = q
-    ? computeTotals({
-        subtotalCents,
-        deliveryFeeCents: q.deliveryFeeCents,
-        tipCents,
-        fees: q.fees,
-      })
-    : null;
+  const totals =
+    q && tipCents != null
+      ? computeTotals({
+          subtotalCents,
+          deliveryFeeCents: q.deliveryFeeCents,
+          tipCents,
+          fees: q.fees,
+        })
+      : null;
+  const closed = q?.closedMessage ?? null;
   const backCents = q ? q.deliveryFeeCents - q.driverPayCents : 0;
 
   return (
@@ -117,7 +152,10 @@ function Checkout() {
       className="grid gap-8 lg:grid-cols-[1fr_360px]"
       onSubmit={(e) => {
         e.preventDefault();
+        if (!totals || tipCents == null || repricing || closed) return;
         place.mutate({
+          expectedTotalCents: totals.totalCents,
+          idempotencyKey: checkoutKey(),
           restaurantId: cart.restaurantId,
           lines: cart.lines.map((l) => ({
             menuItemId: l.menuItemId,
@@ -149,6 +187,11 @@ function Checkout() {
           </Link>
           <h1 className="mt-2 text-3xl font-bold">Checkout</h1>
         </div>
+        {closed ? (
+          <Notice tone="amber">
+            {closed} Your cart is saved, so you can come back and order then.
+          </Notice>
+        ) : null}
 
         <Card>
           <h2 className="text-lg font-bold">Where should it go?</h2>
@@ -301,14 +344,29 @@ function Checkout() {
             ))}
           </div>
           {tip === "other" ? (
-            <Field label="Tip in dollars" className="mt-4 max-w-40">
-              <Input
-                inputMode="decimal"
-                placeholder="0.00"
-                value={otherTip}
-                onChange={(e) => setOtherTip(e.target.value)}
-              />
-            </Field>
+            <div className="mt-4">
+              <Field label="Tip in dollars" className="max-w-40">
+                <Input
+                  autoFocus
+                  inputMode="decimal"
+                  placeholder="0.00"
+                  aria-invalid={!!otherTip && !!typedTip?.error}
+                  aria-describedby="tip-help"
+                  value={otherTip}
+                  onChange={(e) => setOtherTip(e.target.value)}
+                />
+              </Field>
+              <p
+                id="tip-help"
+                aria-live="polite"
+                className={cn(
+                  "mt-1.5 text-xs",
+                  otherTip ? "text-destructive" : "text-muted-foreground",
+                )}
+              >
+                {typedTip?.error}
+              </p>
+            </div>
           ) : null}
         </Card>
       </div>
@@ -379,24 +437,50 @@ function Checkout() {
                 only fee is what the card company charges.
               </p>
             </>
+          ) : (
+            <p className="text-muted-foreground mt-4 border-t pt-3 text-sm">
+              {q
+                ? "Enter a tip to see your total."
+                : quote.error
+                  ? "We couldn’t work out the delivery price."
+                  : "Working out the delivery price…"}
+            </p>
+          )}
+          {quote.error && !q ? (
+            <Button
+              variant="ghost"
+              className="mt-3 w-full"
+              onClick={() => void quote.refetch()}
+            >
+              Try again
+            </Button>
           ) : null}
           <div className="mt-4 flex flex-col gap-3">
             <Notice tone="amber">
               Test payments are on. No card is charged for this order.
             </Notice>
             {place.error ? (
-              <Notice tone="red">{place.error.message}</Notice>
+              <Notice tone="red">
+                {errorText(place.error)}
+                {place.error.data?.priceChanged && totals
+                  ? ` It is now ${formatCents(totals.totalCents)} at most. Press the button again if that’s fine.`
+                  : ""}
+              </Notice>
             ) : null}
             <Button
               type="submit"
               size="lg"
-              disabled={place.isPending || !totals}
+              disabled={place.isPending || !totals || repricing || !!closed}
             >
               {place.isPending
                 ? "Placing your order…"
-                : totals
-                  ? `Place order · ${formatCents(totals.totalCents)}`
-                  : "Place order"}
+                : closed
+                  ? "Closed right now"
+                  : repricing
+                    ? "Updating the price…"
+                    : totals
+                      ? `Place order · ${formatCents(totals.totalCents)}`
+                      : "Place order"}
             </Button>
           </div>
         </Card>

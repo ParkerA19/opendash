@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Alert, Text, View } from "react-native";
 import { useMutation } from "@tanstack/react-query";
 
+import { errorText } from "@opendash/validators";
+
 import type { RouterOutputs } from "~/utils/api";
 import { useAccounts } from "~/utils/accounts";
 import { queryClient, signOut, trpc } from "~/utils/api";
@@ -39,7 +41,7 @@ export function ProfileCard({ me }: { me: Me }) {
       </View>
       {save.error ? (
         <Text accessibilityRole="alert" className="text-destructive text-base">
-          {save.error.message}
+          {errorText(save.error)}
         </Text>
       ) : null}
       {changed || save.isSuccess ? (
@@ -66,7 +68,7 @@ export function AccountEnd() {
   const remove = useMutation(
     trpc.me.deleteAccount.mutationOptions({
       onSuccess: () => signOut(),
-      onError: (e) => Alert.alert("Couldn’t delete your account", e.message),
+      onError: (e) => Alert.alert("Couldn’t delete your account", errorText(e)),
     }),
   );
   return (

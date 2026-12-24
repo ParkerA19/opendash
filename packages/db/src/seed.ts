@@ -133,6 +133,8 @@ async function main() {
     postalCode: string;
     description?: string;
     isOpen?: boolean;
+    /** No set hours, so it takes orders whenever its switch is on. */
+    alwaysOpen?: boolean;
     prepMinutes?: number;
     menu: {
       category: string;
@@ -171,15 +173,17 @@ async function main() {
         cuisine: input.cuisine,
         description: input.description,
         // Open every day, late on Friday and Saturday.
-        hours: [
-          ["11:00", "22:00"],
-          ["11:00", "22:00"],
-          ["11:00", "22:00"],
-          ["11:00", "22:00"],
-          ["11:00", "22:00"],
-          ["11:00", "23:59"],
-          ["11:00", "23:59"],
-        ],
+        hours: input.alwaysOpen
+          ? null
+          : [
+              ["11:00", "22:00"],
+              ["11:00", "22:00"],
+              ["11:00", "22:00"],
+              ["11:00", "22:00"],
+              ["11:00", "22:00"],
+              ["11:00", "23:59"],
+              ["11:00", "23:59"],
+            ],
         addressId: addr.id,
         phone: "555-0150",
         isOpen: input.isOpen ?? true,
@@ -243,6 +247,8 @@ async function main() {
     postalCode: "11211",
     lat: 40.7172,
     lng: -73.958,
+    // So there is always somewhere to order from while developing.
+    alwaysOpen: true,
     menu: [
       {
         category: "Tacos",

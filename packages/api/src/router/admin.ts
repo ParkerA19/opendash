@@ -16,11 +16,12 @@ import {
   user,
   VEHICLES,
 } from "@opendash/db/schema";
-import { AddressInput } from "@opendash/validators";
+import { AddressInput, formatCents } from "@opendash/validators";
 
 import { requireAdminCoop } from "../lib/access";
 import { assignCourierLedger, moveDelivery, refundAndClose } from "../lib/flow";
-import { advanceMatching, claimDelivery } from "../lib/matching";
+import { advanceMatching, claimDelivery, isOnline } from "../lib/matching";
+import { sweepUnanswered } from "../lib/tick";
 import { roleProcedure } from "../trpc";
 
 function slugify(name: string) {
@@ -35,8 +36,10 @@ export const adminRouter = {
   overview: roleProcedure.query(async ({ ctx }) => {
     const coopId = requireAdminCoop(ctx.roles);
     await advanceMatching(ctx.db, coopId);
+    await sweepUnanswered(ctx.db, coopId);
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const [orders, couriers] = await Promise.all([
+    const [settings, orders, couriers] = await Promise.all([
+      ctx.db.query.coop.findFirst({ where: eq(coop.id, coopId) }),
       ctx.db.query.order.findMany({
         where: and(eq(order.coopId, coopId), gte(order.createdAt, since)),
         orderBy: desc(order.createdAt),
@@ -50,10 +53,17 @@ export const adminRouter = {
     const inProgress = orders.filter((o) =>
       ["placed", "accepted", "ready", "picked_up"].includes(o.status),
     );
+    if (!settings) throw new TRPCError({ code: "NOT_FOUND" });
+    const unanswered = (o: (typeof orders)[number]) =>
+      o.status === "placed" &&
+      o.placedAt != null &&
+      Date.now() - o.placedAt.getTime() >=
+        settings.restaurantNoticeSeconds * 1000;
     return {
       counts: {
         inProgress: inProgress.length,
-        couriersOnline: couriers.filter((c) => c.state !== "offline").length,
+        couriersOnline: couriers.filter(isOnline).length,
+        unanswered: orders.filter(unanswered).length,
         unclaimed: inProgress.filter((o) => o.delivery?.status === "open")
           .length,
       },
@@ -62,6 +72,9 @@ export const adminRouter = {
         number: o.number,
         status: o.status,
         restaurantName: o.restaurant.name,
+        restaurantPhone: o.restaurant.phone,
+        /** The restaurant has taken too long to accept or turn it down. */
+        unanswered: unanswered(o),
         customerName: o.customerName,
         placedAt: o.placedAt,
         totalCents: o.totalCents,
@@ -128,6 +141,7 @@ export const adminRouter = {
         offerSeconds: c.offerSeconds,
         openToAllSeconds: c.openToAllSeconds,
         noDriverNoticeSeconds: c.noDriverNoticeSeconds,
+        restaurantNoticeSeconds: c.restaurantNoticeSeconds,
         dispatchLeadMinutes: c.dispatchLeadMinutes,
         cookAfterMatch: c.cookAfterMatch,
       },
@@ -145,7 +159,7 @@ export const adminRouter = {
           userId: p.userId,
           name: p.user.name || p.user.email,
           vehicle: p.vehicle,
-          state: p.state,
+          online: isOnline(p),
           activeOrderNumber: job?.order?.number ?? null,
         };
       }),
@@ -172,6 +186,7 @@ export const adminRouter = {
         offerSeconds: z.number().int().min(10).max(300),
         openToAllSeconds: z.number().int().min(0).max(3600),
         noDriverNoticeSeconds: z.number().int().min(60).max(7200),
+        restaurantNoticeSeconds: z.number().int().min(60).max(3600),
         dispatchLeadMinutes: z.number().int().min(0).max(60),
         cookAfterMatch: z.boolean(),
       }),
@@ -274,8 +289,8 @@ export const adminRouter = {
             to: "open",
             from: ["claimed"],
             actorId: ctx.session.user.id,
-            note: "Reassigned by an admin",
-            set: { courierId: null, claimedAt: null },
+            note: "Reassigned by the operator",
+            set: { courierId: null, claimedAt: null, arrivedAt: null },
           });
           if (job.orderId) await assignCourierLedger(tx, job.orderId, null);
           if (job.courierId) {
@@ -328,30 +343,55 @@ export const adminRouter = {
 
   /**
    * Money: what came in over the last 30 days, and what each restaurant and
-   * driver is owed from delivered orders that have not been paid out yet.
+   * driver is owed from every delivered order, however old, that has not been
+   * paid out yet. That is the same set markPaidOut covers.
    */
   money: roleProcedure.query(async ({ ctx }) => {
     const coopId = requireAdminCoop(ctx.roles);
     const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const orders = await ctx.db.query.order.findMany({
-      where: and(
-        eq(order.coopId, coopId),
-        eq(order.status, "delivered"),
-        gte(order.createdAt, since),
-      ),
-      with: { ledger: true, restaurant: true },
-    });
+    const [orders, unpaid] = await Promise.all([
+      ctx.db.query.order.findMany({
+        where: and(
+          eq(order.coopId, coopId),
+          eq(order.status, "delivered"),
+          gte(order.createdAt, since),
+        ),
+        with: { ledger: true },
+      }),
+      ctx.db
+        .select({
+          recipientType: ledgerEntry.recipientType,
+          recipientId: ledgerEntry.recipientId,
+          amountCents: ledgerEntry.amountCents,
+          paidOutAt: ledgerEntry.paidOutAt,
+        })
+        .from(ledgerEntry)
+        .innerJoin(order, eq(ledgerEntry.orderId, order.id))
+        .where(
+          and(
+            eq(order.coopId, coopId),
+            eq(order.status, "delivered"),
+            isNull(ledgerEntry.paidOutAt),
+          ),
+        ),
+    ]);
     const entries = orders.flatMap((o) => o.ledger);
     const sum = (type: string, list = entries) =>
       list
         .filter((l) => l.recipientType === type)
         .reduce((s, l) => s + l.amountCents, 0);
 
+    // Everything still owed, plus what was paid out in the last 30 days.
+    const payouts = [...unpaid, ...entries.filter((l) => l.paidOutAt)];
     const names = new Map<string, string>();
-    for (const o of orders) names.set(o.restaurantId, o.restaurant.name);
+    const places = await ctx.db.query.restaurant.findMany({
+      where: eq(restaurant.coopId, coopId),
+      columns: { id: true, name: true },
+    });
+    for (const r of places) names.set(r.id, r.name);
     const courierIds = [
       ...new Set(
-        entries
+        payouts
           .filter((l) => l.recipientType === "courier" && l.recipientId)
           .map((l) => l.recipientId ?? ""),
       ),
@@ -373,7 +413,7 @@ export const adminRouter = {
         paidCents: number;
       }
     >();
-    for (const l of entries) {
+    for (const l of payouts) {
       if (
         (l.recipientType !== "restaurant" && l.recipientType !== "courier") ||
         !l.recipientId
@@ -406,35 +446,54 @@ export const adminRouter = {
     };
   }),
 
-  /** Records that everything owed to one restaurant or driver was paid out. */
+  /**
+   * Records that everything owed to one restaurant or driver was paid out.
+   * The amount on the screen comes along, so an order delivered a moment ago
+   * is never marked as paid without the operator having seen it.
+   */
   markPaidOut: roleProcedure
     .input(
       z.object({
         type: z.enum(["restaurant", "courier"]),
         id: z.string(),
+        owedCents: z.number().int().min(1),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       const coopId = requireAdminCoop(ctx.roles);
-      const delivered = await ctx.db.query.order.findMany({
-        where: and(eq(order.coopId, coopId), eq(order.status, "delivered")),
-        columns: { id: true },
-      });
-      if (delivered.length === 0) return { ok: true };
-      await ctx.db
-        .update(ledgerEntry)
-        .set({ paidOutAt: new Date() })
-        .where(
-          and(
-            inArray(
-              ledgerEntry.orderId,
-              delivered.map((o) => o.id),
+      await ctx.db.transaction(async (tx) => {
+        const paid = await tx
+          .update(ledgerEntry)
+          .set({ paidOutAt: new Date() })
+          .where(
+            and(
+              inArray(
+                ledgerEntry.orderId,
+                tx
+                  .select({ id: order.id })
+                  .from(order)
+                  .where(
+                    and(
+                      eq(order.coopId, coopId),
+                      eq(order.status, "delivered"),
+                    ),
+                  ),
+              ),
+              eq(ledgerEntry.recipientType, input.type),
+              eq(ledgerEntry.recipientId, input.id),
+              isNull(ledgerEntry.paidOutAt),
             ),
-            eq(ledgerEntry.recipientType, input.type),
-            eq(ledgerEntry.recipientId, input.id),
-            isNull(ledgerEntry.paidOutAt),
-          ),
-        );
+          )
+          .returning({ amountCents: ledgerEntry.amountCents });
+        const total = paid.reduce((s, l) => s + l.amountCents, 0);
+        if (total !== input.owedCents) {
+          // Thrown inside the transaction, so nothing stays marked.
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: `The amount owed just changed to ${formatCents(total)}. Nothing was marked as paid. Check it and try again.`,
+          });
+        }
+      });
       return { ok: true };
     }),
 } satisfies TRPCRouterRecord;

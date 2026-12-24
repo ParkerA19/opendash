@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
-import { formatCents } from "@opendash/validators";
+import { errorText, formatCents } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
 import {
@@ -100,7 +100,9 @@ function ItemForm({
             placeholder="12.50"
           />
         </Field>
-        {save.error ? <Notice tone="red">{save.error.message}</Notice> : null}
+        {save.error ? (
+          <Notice tone="red">{errorText(save.error)}</Notice>
+        ) : null}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onDone}>
             Cancel
@@ -308,7 +310,9 @@ function OptionsForm({
             Add a group
           </Button>
         </div>
-        {save.error ? <Notice tone="red">{save.error.message}</Notice> : null}
+        {save.error ? (
+          <Notice tone="red">{errorText(save.error)}</Notice>
+        ) : null}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onDone}>
             Cancel

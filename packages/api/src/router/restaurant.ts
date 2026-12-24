@@ -13,32 +13,8 @@ import {
 import { deliveryPriceCents, estimateTrip } from "@opendash/validators";
 
 import { ratesOf } from "../lib/money";
+import { takingOrders } from "../lib/time";
 import { publicProcedure } from "../trpc";
-
-/** Whether the saved hours say the restaurant is open at this moment. */
-function openNow(
-  hours: ([string, string] | null)[] | null,
-  timezone: string,
-): boolean | null {
-  if (hours?.length !== 7) return null;
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(new Date());
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-  const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(
-    get("weekday"),
-  );
-  const today = hours[day];
-  if (!today) return false;
-  const time = `${get("hour")}:${get("minute")}`;
-  const [from, to] = today;
-  // Closing after midnight, such as 17:00 to 02:00.
-  return to > from ? time >= from && time < to : time >= from || time < to;
-}
 
 export const restaurantRouter = {
   /** Every restaurant customers can browse, open ones first. */
@@ -57,7 +33,7 @@ export const restaurantRouter = {
           cuisine: r.cuisine,
           description: r.description,
           // Taking orders means switched on and, if hours are set, inside them.
-          isOpen: r.isOpen && openNow(r.hours, r.coop.timezone) !== false,
+          isOpen: takingOrders(r).open,
           prepMinutes: r.prepMinutes,
           /** The price of the shortest delivery. The real one is shown at checkout. */
           deliveryFromCents: deliveryPriceCents(
@@ -98,13 +74,16 @@ export const restaurantRouter = {
         },
       });
       if (!r) throw new TRPCError({ code: "NOT_FOUND" });
+      const taking = takingOrders(r);
       return {
         id: r.id,
         slug: r.slug,
         name: r.name,
         cuisine: r.cuisine,
         description: r.description,
-        isOpen: r.isOpen && openNow(r.hours, r.coop.timezone) !== false,
+        isOpen: taking.open,
+        /** Why it is closed and when it opens, or null while it is open. */
+        closedMessage: taking.message,
         hours: r.hours ?? null,
         phone: r.phone,
         line1: r.address.line1,

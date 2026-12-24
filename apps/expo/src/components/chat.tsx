@@ -10,6 +10,8 @@ import {
 } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
+import { errorText } from "@opendash/validators";
+
 import { queryClient, trpc } from "~/utils/api";
 import { Header } from "./header";
 import { colors, Muted, Screen, Spinner, timeOf } from "./ui";
@@ -187,7 +189,7 @@ export function ChatScreen({
               accessibilityRole="alert"
               className="text-destructive px-5 pb-2 text-base"
             >
-              {send.error.message}
+              {errorText(send.error)}
             </Text>
           ) : null}
         </KeyboardAvoidingView>

@@ -1,4 +1,4 @@
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 import { index, pgTable, uniqueIndex } from "drizzle-orm/pg-core";
 
 import { user } from "./auth-schema";
@@ -100,6 +100,11 @@ export const coop = pgTable("coop", (t) => ({
   openToAllSeconds: t.integer().notNull().default(180),
   /** After this long the customer is told no driver has been found yet. */
   noDriverNoticeSeconds: t.integer().notNull().default(600),
+  /**
+   * After this long without an answer from the restaurant the customer is told
+   * and given a choice. After twice this long the order is cancelled.
+   */
+  restaurantNoticeSeconds: t.integer().notNull().default(480),
   /** When true the kitchen is asked to start cooking once a driver accepts. */
   cookAfterMatch: t.boolean().notNull().default(false),
   createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
@@ -328,6 +333,8 @@ export const order = pgTable(
       .notNull()
       .references(() => restaurant.id),
     status: t.text({ enum: ORDER_STATUSES }).notNull(),
+    /** Made by the customer's device per checkout, so a retry can't order twice. */
+    idempotencyKey: t.text(),
     // Copied at order time so later edits never change a past order.
     customerName: t.text().notNull(),
     customerPhone: t.text(),
@@ -360,7 +367,7 @@ export const order = pgTable(
     note: t.text(),
     /** Minutes the kitchen said it needs, kept so the clock can start at match. */
     readyInMinutes: t.integer(),
-    /** Set when the customer chooses to keep waiting for a driver. */
+    /** Set when the customer chooses to keep waiting for a driver or an answer. */
     keepWaitingAt: t.timestamp({ withTimezone: true }),
     estimatedReadyAt: t.timestamp({ withTimezone: true }),
     placedAt: t.timestamp({ withTimezone: true }),
@@ -369,6 +376,10 @@ export const order = pgTable(
   (table) => [
     index("order_restaurant_idx").on(table.restaurantId, table.status),
     index("order_customer_idx").on(table.customerId),
+    uniqueIndex("order_idempotency_unique").on(
+      table.customerId,
+      table.idempotencyKey,
+    ),
   ],
 );
 
@@ -449,6 +460,10 @@ export const delivery = pgTable(
   (table) => [
     index("delivery_status_idx").on(table.coopId, table.status),
     index("delivery_courier_idx").on(table.courierId),
+    // A driver can only be on one delivery at a time.
+    uniqueIndex("delivery_one_active_per_courier")
+      .on(table.courierId)
+      .where(sql`status in ('claimed', 'picked_up')`),
   ],
 );
 

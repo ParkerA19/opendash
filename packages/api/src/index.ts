@@ -20,4 +20,5 @@ type RouterOutputs = inferRouterOutputs<AppRouter>;
 
 export { type AppRouter, appRouter } from "./root";
 export { createTRPCContext } from "./trpc";
+export { runTick } from "./lib/tick";
 export type { RouterInputs, RouterOutputs };

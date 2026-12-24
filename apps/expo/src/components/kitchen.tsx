@@ -12,7 +12,7 @@ import {
 } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
-import { formatCents } from "@opendash/validators";
+import { errorText, formatCents } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, trpc } from "~/utils/api";
@@ -53,8 +53,8 @@ function refreshKitchen() {
 
 const mutationDefaults = {
   onSuccess: refreshKitchen,
-  onError: (e: { message: string }) => {
-    Alert.alert("That didn’t work", e.message);
+  onError: (e: unknown) => {
+    Alert.alert("That didn’t work", errorText(e));
     void refreshKitchen();
   },
 };
@@ -229,12 +229,18 @@ function Orders({ board }: { board: Board }) {
       <Card className="flex-row items-center justify-between">
         <View className="flex-1 gap-0.5">
           <Text className="text-foreground text-lg font-bold">
-            {restaurant.isOpen ? "Taking orders" : "Paused"}
+            {!restaurant.isOpen
+              ? "Paused"
+              : restaurant.outsideHours
+                ? "Closed for now"
+                : "Taking orders"}
           </Text>
           <Muted>
-            {restaurant.isOpen
-              ? "Customers can order from you now."
-              : "Customers see you as closed."}
+            {!restaurant.isOpen
+              ? "Customers see you as closed."
+              : restaurant.outsideHours
+                ? `You are outside your opening hours, so customers see you as closed.${restaurant.opensNext ? ` You start taking orders again ${restaurant.opensNext}.` : ""} Change your hours under More.`
+                : "Customers can order from you now."}
           </Muted>
         </View>
         <Switch
@@ -334,7 +340,7 @@ function ItemSheet({
             accessibilityRole="alert"
             style={{ color: "#B3261E", fontSize: 16 }}
           >
-            {save.error.message}
+            {errorText(save.error)}
           </Text>
         ) : null}
         <Button
@@ -595,7 +601,7 @@ function RestaurantPage({ profile }: { profile: Profile }) {
         void refreshKitchen();
         Alert.alert("Saved", "Customers see the changes straight away.");
       },
-      onError: (e) => Alert.alert("That didn’t save", e.message),
+      onError: (e) => Alert.alert("That didn’t save", errorText(e)),
     }),
   );
   const badHours = hours.some(
@@ -763,7 +769,7 @@ function StaffCard({ profile }: { profile: Profile }) {
         setEmail("");
         void refreshKitchen();
       },
-      onError: (e) => Alert.alert("That didn’t work", e.message),
+      onError: (e) => Alert.alert("That didn’t work", errorText(e)),
     }),
   );
   const remove = useMutation(
@@ -775,7 +781,10 @@ function StaffCard({ profile }: { profile: Profile }) {
         <Text className="text-foreground text-lg font-bold">
           Who can sign in
         </Text>
-        <Muted>Everyone here can take orders and change the menu.</Muted>
+        <Muted>
+          Everyone here can take orders and change the menu. Only an owner can
+          remove people.
+        </Muted>
       </View>
       {profile.staff.map((s) => (
         <View key={s.userId} className="flex-row items-center gap-3">
@@ -784,9 +793,12 @@ function StaffCard({ profile }: { profile: Profile }) {
               {s.name || s.email}
               {s.isMe ? " (you)" : ""}
             </Body>
-            <Muted>{s.email}</Muted>
+            <Muted>
+              {s.email}
+              {s.role === "owner" ? " · Owner" : ""}
+            </Muted>
           </View>
-          {s.isMe ? null : (
+          {!s.canRemove ? null : (
             <Button
               label="Remove"
               variant="quiet"

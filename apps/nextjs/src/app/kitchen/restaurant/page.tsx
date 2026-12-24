@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
+import { errorText } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
 import { Button, Card, Field, Input, Notice, Switch } from "~/components/ui";
@@ -207,7 +208,7 @@ function Details({ profile }: { profile: Profile }) {
         </ul>
       </Card>
 
-      {save.error ? <Notice tone="red">{save.error.message}</Notice> : null}
+      {save.error ? <Notice tone="red">{errorText(save.error)}</Notice> : null}
       <div className="flex items-center gap-3">
         <Button type="submit" size="lg" disabled={save.isPending}>
           Save restaurant page
@@ -243,7 +244,8 @@ function Staff({ profile }: { profile: Profile }) {
     <Card>
       <h2 className="text-lg font-bold">Who can sign in</h2>
       <p className="text-muted-foreground mt-1 text-sm">
-        Everyone here can take orders and change the menu.
+        Everyone here can take orders and change the menu. Only an owner can
+        remove people.
       </p>
       <ul className="mt-3 flex flex-col divide-y">
         {profile.staff.map((s) => (
@@ -253,9 +255,12 @@ function Staff({ profile }: { profile: Profile }) {
                 {s.name || s.email}
                 {s.isMe ? " (you)" : ""}
               </p>
-              <p className="text-muted-foreground">{s.email}</p>
+              <p className="text-muted-foreground">
+                {s.email}
+                {s.role === "owner" ? " · Owner" : ""}
+              </p>
             </div>
-            {s.isMe ? null : (
+            {!s.canRemove ? null : (
               <Button
                 variant="danger"
                 size="sm"
@@ -303,7 +308,7 @@ function Staff({ profile }: { profile: Profile }) {
       </form>
       {(invite.error ?? remove.error) ? (
         <div className="mt-3">
-          <Notice tone="red">{(invite.error ?? remove.error)?.message}</Notice>
+          <Notice tone="red">{errorText(invite.error ?? remove.error)}</Notice>
         </div>
       ) : null}
     </Card>

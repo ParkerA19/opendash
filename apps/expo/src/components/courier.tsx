@@ -10,7 +10,7 @@ import {
 } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
-import { formatCents, VEHICLE_LABEL } from "@opendash/validators";
+import { errorText, formatCents, VEHICLE_LABEL } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, trpc } from "~/utils/api";
@@ -51,8 +51,8 @@ function refreshCourier() {
 
 const mutationDefaults = {
   onSuccess: refreshCourier,
-  onError: (e: { message: string }) => {
-    Alert.alert("That didn’t work", e.message);
+  onError: (e: unknown) => {
+    Alert.alert("That didn’t work", errorText(e));
     void refreshCourier();
   },
 };
@@ -377,7 +377,7 @@ function PickupCheck({ job, onClose }: { job: Active; onClose: () => void }) {
             accessibilityRole="alert"
             style={{ color: "#B3261E", fontSize: 16 }}
           >
-            {pickedUp.error.message}
+            {errorText(pickedUp.error)}
           </Text>
         ) : null}
         <Button

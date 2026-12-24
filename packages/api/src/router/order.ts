@@ -2,10 +2,11 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { and, desc, eq, inArray, isNull, sql } from "@opendash/db";
+import { and, desc, eq, gte, inArray, isNull, sql } from "@opendash/db";
 import {
   address,
   courierProfile,
+  delivery,
   menuItem,
   message,
   order,
@@ -26,10 +27,13 @@ import {
 } from "@opendash/validators";
 
 import type { DbOrTx } from "../lib/db";
+import { PriceChangedError } from "../lib/errors";
 import { moveOrder, refundAndClose } from "../lib/flow";
 import { advanceMatching } from "../lib/matching";
 import { ratesOf, settle, writeLedger } from "../lib/money";
 import { hold } from "../lib/payments";
+import { autoCancelAt, sweepUnanswered } from "../lib/tick";
+import { takingOrders } from "../lib/time";
 import { protectedProcedure, publicProcedure, roleProcedure } from "../trpc";
 
 /**
@@ -64,6 +68,18 @@ function noDriverNotice(o: {
     o.keepWaitingAt?.getTime() ?? 0,
   );
   return Date.now() - since >= o.coop.noDriverNoticeSeconds * 1000;
+}
+
+/** Whether the restaurant has taken too long to answer, not counting a choice to wait. */
+function noAnswerNotice(o: {
+  status: string;
+  placedAt: Date | null;
+  keepWaitingAt: Date | null;
+  coop: { restaurantNoticeSeconds: number };
+}) {
+  if (o.status !== "placed" || !o.placedAt) return false;
+  const since = Math.max(o.placedAt.getTime(), o.keepWaitingAt?.getTime() ?? 0);
+  return Date.now() - since >= o.coop.restaurantNoticeSeconds * 1000;
 }
 
 /** A map point, or null when either coordinate is missing. */
@@ -118,6 +134,8 @@ export const orderRouter = {
         deliveryFeeCents: deliveryPriceCents(trip, rates),
         driverPayCents: formulaPayCents(trip, rates),
         trip,
+        /** Why the restaurant can't take an order now, or null when it can. */
+        closedMessage: takingOrders(r).message,
         fees: {
           serviceFeeBps: r.coop.serviceFeeBps,
           passProcessingFee: r.coop.passProcessingFee,
@@ -128,20 +146,32 @@ export const orderRouter = {
   /**
    * Places and pays for an order. Prices come from the database, never from
    * the browser, and are copied onto the order so later menu edits cannot
-   * change it.
+   * change it. If they come to more than the customer was shown, nothing is
+   * placed and they are asked again.
    */
   place: protectedProcedure
     .input(PlaceOrderInput)
     .mutation(async ({ ctx, input }) => {
+      // Sent again after a lost reply: hand back the order already placed.
+      const sameCheckout = and(
+        eq(order.customerId, ctx.session.user.id),
+        eq(order.idempotencyKey, input.idempotencyKey),
+      );
+      const already = await ctx.db.query.order.findFirst({
+        where: sameCheckout,
+      });
+      if (already) return { id: already.id, number: already.number };
+
       const r = await ctx.db.query.restaurant.findFirst({
         where: eq(restaurant.id, input.restaurantId),
         with: { coop: true, address: true },
       });
       if (!r) throw new TRPCError({ code: "NOT_FOUND" });
-      if (!r.isOpen) {
+      const taking = takingOrders(r);
+      if (!taking.open) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
-          message: `${r.name} is not taking orders right now.`,
+          message: taking.message,
         });
       }
 
@@ -227,6 +257,14 @@ export const orderRouter = {
         tipCents: input.tipCents,
         fees: r.coop,
       });
+      if (totals.totalCents > input.expectedTotalCents) {
+        const cause = new PriceChangedError(totals.totalCents);
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: cause.message,
+          cause,
+        });
+      }
       const estimate = settle(
         totals,
         formulaPayCents(trip, rates),
@@ -241,6 +279,7 @@ export const orderRouter = {
             customerId: ctx.session.user.id,
             restaurantId: r.id,
             status: "pending_payment",
+            idempotencyKey: input.idempotencyKey,
             customerName: input.name,
             customerPhone: input.phone,
             dropoffLine1: input.dropoff.line1,
@@ -259,8 +298,16 @@ export const orderRouter = {
             tripMiles: trip.miles,
             tripMinutes: trip.minutes,
           })
+          .onConflictDoNothing({
+            target: [order.customerId, order.idempotencyKey],
+          })
           .returning();
-        if (!created) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+        if (!created) {
+          // The same checkout arrived twice at once and the other one won.
+          const twin = await tx.query.order.findFirst({ where: sameCheckout });
+          if (!twin) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+          return { id: twin.id, number: twin.number };
+        }
 
         for (const p of priced) {
           const [row] = await tx
@@ -364,11 +411,20 @@ export const orderRouter = {
 
   /**
    * One order in full. Visible to its customer, the restaurant's staff, the
-   * courier delivering it and the co-op's admins, and to nobody else.
+   * driver delivering it and the operator, and to nobody else. A driver sees
+   * how to reach the customer only while they are on the delivery.
    */
   byId: roleProcedure
     .input(z.object({ id: z.uuid() }))
     .query(async ({ ctx, input }) => {
+      const found = await ctx.db.query.order.findFirst({
+        where: eq(order.id, input.id),
+        columns: { coopId: true, status: true },
+      });
+      if (!found) throw new TRPCError({ code: "NOT_FOUND" });
+      if (found.status === "placed") {
+        await sweepUnanswered(ctx.db, found.coopId);
+      }
       const o = await ctx.db.query.order.findFirst({
         where: eq(order.id, input.id),
         with: {
@@ -397,6 +453,11 @@ export const orderRouter = {
         throw new TRPCError({ code: "NOT_FOUND" });
       }
 
+      const onDelivery =
+        o.delivery?.status === "claimed" || o.delivery?.status === "picked_up";
+      const canContact =
+        isCustomer || isAdmin || isStaff || (isCourier && onDelivery);
+
       const courier = o.delivery?.courier;
       const profile = courier
         ? await ctx.db.query.courierProfile.findFirst({
@@ -412,6 +473,10 @@ export const orderRouter = {
                 eq(message.orderId, o.id),
                 eq(message.senderRole, isCustomer ? "courier" : "customer"),
                 isNull(message.readAt),
+                // A driver's chat starts when they took the delivery.
+                !isCustomer && o.delivery?.claimedAt
+                  ? gte(message.createdAt, o.delivery.claimedAt)
+                  : undefined,
               ),
             )
           : 0;
@@ -432,14 +497,16 @@ export const orderRouter = {
         note: o.note,
         customerName: o.customerName,
         customerPhone:
-          isCustomer || isAdmin || isCourier ? o.customerPhone : null,
+          isCustomer || isAdmin || (isCourier && onDelivery)
+            ? o.customerPhone
+            : null,
         dropoff: {
           line1: o.dropoffLine1,
-          line2: o.dropoffLine2,
+          line2: canContact ? o.dropoffLine2 : null,
           city: o.dropoffCity,
           state: o.dropoffState,
           postalCode: o.dropoffPostalCode,
-          notes: o.dropoffNotes,
+          notes: canContact ? o.dropoffNotes : null,
         },
         totals: {
           subtotalCents: o.subtotalCents,
@@ -460,13 +527,17 @@ export const orderRouter = {
         tripMiles: o.tripMiles,
         waitingForDriver,
         noDriverNotice: notice,
+        /** The restaurant is slow to answer, so the customer gets a choice. */
+        noAnswerNotice: isCustomer && noAnswerNotice(o),
+        /** When it is cancelled for them if the restaurant never answers. */
+        autoCancelAt:
+          o.status === "placed" && o.placedAt
+            ? autoCancelAt(o.placedAt, o.coop.restaurantNoticeSeconds)
+            : null,
         /** A customer can cancel until the kitchen accepts, or when no driver is found. */
         canCancel: isCustomer && (o.status === "placed" || notice),
         chat: {
-          open:
-            (isCustomer || isCourier) &&
-            (o.delivery?.status === "claimed" ||
-              o.delivery?.status === "picked_up"),
+          open: (isCustomer || isCourier) && onDelivery,
           unread,
         },
         restaurant: {
@@ -534,36 +605,56 @@ export const orderRouter = {
   cancel: protectedProcedure
     .input(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      const o = await ctx.db.query.order.findFirst({
-        where: and(
-          eq(order.id, input.id),
-          eq(order.customerId, ctx.session.user.id),
-        ),
-        with: { delivery: true, coop: true },
-      });
-      if (!o) throw new TRPCError({ code: "NOT_FOUND" });
-      const noDriver = noDriverNotice(o);
-      if (o.status !== "placed" && !noDriver) {
-        throw new TRPCError({
-          code: "PRECONDITION_FAILED",
-          message:
-            "The kitchen has already started on this order, so it can't be cancelled here.",
+      await ctx.db.transaction(async (tx) => {
+        // Held until the cancel is done, so a driver can't take the delivery
+        // in between. Drivers lock the delivery before the order too.
+        await tx
+          .select({ id: delivery.id })
+          .from(delivery)
+          .where(eq(delivery.orderId, input.id))
+          .for("update");
+        // Then the order, so either the kitchen's accept or this cancel wins.
+        await tx
+          .select({ id: order.id })
+          .from(order)
+          .where(eq(order.id, input.id))
+          .for("update");
+        const o = await tx.query.order.findFirst({
+          where: and(
+            eq(order.id, input.id),
+            eq(order.customerId, ctx.session.user.id),
+          ),
+          with: { delivery: true, coop: true },
         });
-      }
-      await ctx.db.transaction((tx) =>
-        refundAndClose(tx, {
+        if (!o) throw new TRPCError({ code: "NOT_FOUND" });
+        if (o.status === "cancelled" || o.status === "rejected") {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "This order was already cancelled. You were not charged.",
+          });
+        }
+        const noDriver = noDriverNotice(o);
+        if (o.status !== "placed" && !noDriver) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "The kitchen has already started on this order, so it can't be cancelled here.",
+          });
+        }
+        await refundAndClose(tx, {
           orderId: o.id,
           to: "cancelled",
+          from: noDriver ? ["accepted", "ready"] : ["placed"],
           actorId: ctx.session.user.id,
           note: noDriver
             ? "Cancelled by the customer: no driver found"
             : "Cancelled by the customer",
-        }),
-      );
+        });
+      });
       return { ok: true };
     }),
 
-  /** The customer chooses to keep waiting for a driver. */
+  /** The customer chooses to keep waiting for a driver or for an answer. */
   keepWaiting: protectedProcedure
     .input(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {

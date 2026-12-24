@@ -105,6 +105,16 @@ per-mile rate`, and never less than the hourly minimum for the time from
 - Orders are offered to one driver at a time, closest first, then opened to
   every driver nearby. If nobody takes it, the customer can keep waiting or
   cancel and pay nothing.
+- A restaurant that has not answered after 8 minutes is flagged to the customer
+  and the operator. After 16 the order is cancelled and refunded.
+
+The website server does this every 10 seconds on its own, even with no screen
+open (`apps/nextjs/src/ticker.ts`). On hosting that sleeps between visits, set
+`CRON_SECRET` and have a scheduler call `GET /api/tick` instead.
+
+Opening hours and "today" follow New York time (`TIME_ZONE` in
+`packages/validators`). Luna's Kitchen has no hours in the sample data, so
+there is always somewhere to order from.
 
 Every rate and timing above is a setting on `/admin/setup`. The maths lives in
 `packages/validators/src/index.ts` and `packages/api/src/lib/`.

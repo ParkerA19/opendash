@@ -2,7 +2,7 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { and, asc, eq, isNull } from "@opendash/db";
+import { and, asc, eq, gte, isNull } from "@opendash/db";
 import { message, order } from "@opendash/db/schema";
 
 import type { Db } from "../lib/db";
@@ -27,7 +27,15 @@ async function load(db: Db, orderId: string, me: string) {
   if (!role) throw new TRPCError({ code: "NOT_FOUND" });
   const open =
     o.delivery?.status === "claimed" || o.delivery?.status === "picked_up";
-  return { o, role, open };
+  // A driver only sees what was said since they took the delivery, never the
+  // chat a driver before them had.
+  const visible = and(
+    eq(message.orderId, o.id),
+    role === "courier" && o.delivery?.claimedAt
+      ? gte(message.createdAt, o.delivery.claimedAt)
+      : undefined,
+  );
+  return { o, role, open, visible };
 }
 
 export const chatRouter = {
@@ -35,21 +43,17 @@ export const chatRouter = {
     .input(z.object({ orderId: z.uuid() }))
     .query(async ({ ctx, input }) => {
       const me = ctx.session.user.id;
-      const { o, role, open } = await load(ctx.db, input.orderId, me);
+      const { o, role, open, visible } = await load(ctx.db, input.orderId, me);
       const other = role === "customer" ? "courier" : "customer";
       // Opening the thread marks the other person's messages as read.
       await ctx.db
         .update(message)
         .set({ readAt: new Date() })
         .where(
-          and(
-            eq(message.orderId, o.id),
-            eq(message.senderRole, other),
-            isNull(message.readAt),
-          ),
+          and(visible, eq(message.senderRole, other), isNull(message.readAt)),
         );
       const rows = await ctx.db.query.message.findMany({
-        where: eq(message.orderId, o.id),
+        where: visible,
         orderBy: asc(message.createdAt),
       });
       return {

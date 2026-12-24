@@ -5,8 +5,10 @@ import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
+import { cn } from "@opendash/ui";
 import {
   DELIVERY_STATUS_LABEL,
+  errorText,
   formatCents,
   ORDER_STATUS_LABEL,
 } from "@opendash/validators";
@@ -59,7 +61,7 @@ function Manage({ order, onClose }: { order: Row; onClose: () => void }) {
           {order.restaurantName} to {order.customerName} ·{" "}
           {formatCents(order.totalCents)}
         </p>
-        {error ? <Notice tone="red">{error.message}</Notice> : null}
+        {error ? <Notice tone="red">{errorText(error)}</Notice> : null}
 
         {canAssign && order.delivery ? (
           <form
@@ -91,7 +93,7 @@ function Manage({ order, onClose }: { order: Row; onClose: () => void }) {
                 <option value="">Choose a driver</option>
                 {free.map((c) => (
                   <option key={c.userId} value={c.userId}>
-                    {c.name} ({c.state === "offline" ? "offline" : "online"})
+                    {c.name} ({c.online ? "online" : "offline"})
                   </option>
                 ))}
               </select>
@@ -143,12 +145,14 @@ function Overview() {
   const stats = [
     { label: "Orders in progress", value: counts.inProgress },
     { label: "Drivers online", value: counts.couriersOnline },
+    { label: "Restaurant hasn’t answered", value: counts.unanswered },
     { label: "Waiting for a driver", value: counts.unclaimed },
   ];
+  const unanswered = orders.filter((o) => o.unanswered);
 
   return (
     <>
-      <dl className="grid gap-4 sm:grid-cols-3">
+      <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {stats.map((s) => (
           <div key={s.label} className="rounded-xl border p-5">
             <dt className="text-muted-foreground text-sm">{s.label}</dt>
@@ -158,6 +162,32 @@ function Overview() {
           </div>
         ))}
       </dl>
+
+      {unanswered.length > 0 ? (
+        <div className="mt-4">
+          <Notice tone="amber">
+            <p className="font-semibold">
+              {unanswered.length === 1
+                ? "A restaurant hasn’t answered an order"
+                : `${unanswered.length} orders haven’t been answered`}
+            </p>
+            <ul className="mt-1 flex flex-col gap-0.5">
+              {unanswered.map((o) => (
+                <li key={o.id}>
+                  #{o.number} has waited {minutesSince(o.placedAt)} min.{" "}
+                  {o.restaurantPhone
+                    ? `Call ${o.restaurantName} on ${o.restaurantPhone}.`
+                    : `Get in touch with ${o.restaurantName}.`}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">
+              If they never answer, the order is cancelled and refunded on its
+              own.
+            </p>
+          </Notice>
+        </div>
+      ) : null}
 
       <h2 className="mt-8 mb-3 text-xl font-bold">Last 24 hours</h2>
       {orders.length === 0 ? (
@@ -192,7 +222,7 @@ function Overview() {
                     ? minutesSince(o.delivery.openSince)
                     : 0;
                 return (
-                  <tr key={o.id}>
+                  <tr key={o.id} className={cn(o.unanswered && "bg-warn/50")}>
                     <td className="px-4 py-3 whitespace-nowrap">
                       <Link
                         href={`/orders/${o.id}`}
@@ -209,14 +239,19 @@ function Overview() {
                     <td className="px-4 py-3">
                       <Chip
                         tone={
-                          o.status === "rejected" || o.status === "cancelled"
-                            ? "red"
-                            : live
-                              ? "green"
-                              : "gray"
+                          o.unanswered
+                            ? "amber"
+                            : o.status === "rejected" ||
+                                o.status === "cancelled"
+                              ? "red"
+                              : live
+                                ? "green"
+                                : "gray"
                         }
                       >
-                        {ORDER_STATUS_LABEL[o.status]}
+                        {o.unanswered
+                          ? `No answer for ${minutesSince(o.placedAt)} min`
+                          : ORDER_STATUS_LABEL[o.status]}
                       </Chip>
                     </td>
                     <td className="px-4 py-3">

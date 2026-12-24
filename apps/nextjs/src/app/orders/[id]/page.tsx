@@ -5,7 +5,12 @@ import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { cn } from "@opendash/ui";
-import { formatCents, VEHICLE_LABEL } from "@opendash/validators";
+import {
+  errorText,
+  formatCents,
+  NO_ANSWER_REASON,
+  VEHICLE_LABEL,
+} from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
 import { Button, Card, Empty, Input, Notice, timeOf } from "~/components/ui";
@@ -152,7 +157,7 @@ function Chat({ orderId, driver }: { orderId: string; driver: string }) {
       )}
       {send.error ? (
         <p role="alert" className="text-destructive mt-2 text-sm">
-          {send.error.message}
+          {errorText(send.error)}
         </p>
       ) : null}
     </Card>
@@ -270,16 +275,52 @@ function OrderView({ id }: { id: string }) {
             </div>
           </Card>
         ) : null}
-        {cancel.error ? (
-          <Notice tone="red">{cancel.error.message}</Notice>
+        {o.noAnswerNotice ? (
+          <Card className="border-warn-foreground/30 bg-warn">
+            <h2 className="text-warn-foreground text-lg font-bold">
+              {o.restaurant.name} hasn’t answered yet
+            </h2>
+            <p className="text-warn-foreground mt-1 text-sm">
+              You can keep waiting or cancel for a full refund.
+              {o.autoCancelAt
+                ? ` If they don’t answer by ${timeOf(o.autoCancelAt)}, we’ll cancel it for you and you won’t be charged.`
+                : ""}
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button
+                disabled={keepWaiting.isPending}
+                onClick={() => keepWaiting.mutate({ id: o.id })}
+              >
+                Keep waiting
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={cancel.isPending}
+                onClick={() => cancel.mutate({ id: o.id })}
+              >
+                Cancel for a full refund
+              </Button>
+            </div>
+          </Card>
+        ) : null}
+        {(cancel.error ?? keepWaiting.error) ? (
+          <Notice tone="red">
+            {errorText(cancel.error ?? keepWaiting.error)}
+          </Notice>
         ) : null}
 
         {stopped ? (
           <Notice tone="red">
-            {stopNote ? `Reason: ${stopNote}. ` : ""}
-            {o.refunded
-              ? `The hold of ${formatCents(t.holdCents)} on your card was released. You were not charged.`
-              : ""}
+            {stopNote === NO_ANSWER_REASON
+              ? `${stopNote} `
+              : stopNote
+                ? `Reason: ${stopNote}. `
+                : ""}
+            {o.refunded && stopNote === NO_ANSWER_REASON
+              ? `The hold of ${formatCents(t.holdCents)} on your card was released.`
+              : o.refunded
+                ? `The hold of ${formatCents(t.holdCents)} on your card was released. You were not charged.`
+                : ""}
           </Notice>
         ) : (
           <Card>
@@ -364,7 +405,7 @@ function OrderView({ id }: { id: string }) {
           ) : null}
         </Card>
 
-        {o.canCancel && !o.noDriverNotice ? (
+        {o.canCancel && !o.noDriverNotice && !o.noAnswerNotice ? (
           <div>
             <Button
               variant="danger"

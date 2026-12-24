@@ -21,7 +21,38 @@ import { AddressInput, MenuItemInput } from "@opendash/validators";
 import { requireStaff } from "../lib/access";
 import { moveOrder, refundAndClose } from "../lib/flow";
 import { advanceMatching } from "../lib/matching";
+import { sweepUnanswered } from "../lib/tick";
+import { dayLabel, nextOpening, openNow, startOfDay } from "../lib/time";
 import { roleProcedure } from "../trpc";
+
+/** The least a dish can cost once every choice is made. */
+function lowestPriceCents(
+  priceCents: number,
+  groups: {
+    minChoices: number;
+    maxChoices: number;
+    options: { extraCents: number }[];
+  }[],
+) {
+  return groups.reduce((total, g) => {
+    const extras = g.options.map((o) => o.extraCents).sort((a, b) => a - b);
+    return (
+      total +
+      extras
+        .slice(0, g.maxChoices)
+        // Past the required choices only a discount makes it cheaper.
+        .filter((extra, i) => i < g.minChoices || extra < 0)
+        .reduce((sum, extra) => sum + extra, 0)
+    );
+  }, priceCents);
+}
+
+function belowZero(name: string) {
+  return new TRPCError({
+    code: "BAD_REQUEST",
+    message: `With these choices ${name} could cost less than $0. Raise its price or make the discounts smaller.`,
+  });
+}
 
 /** Everything restaurant staff do: the orders board and the menu editor. */
 export const kitchenRouter = {
@@ -36,6 +67,7 @@ export const kitchenRouter = {
       });
       if (!r) throw new TRPCError({ code: "NOT_FOUND" });
       await advanceMatching(ctx.db, r.coopId);
+      await sweepUnanswered(ctx.db, r.coopId);
 
       const anHourAgo = new Date(Date.now() - 60 * 60 * 1000);
       const rows = await ctx.db.query.order.findMany({
@@ -57,7 +89,11 @@ export const kitchenRouter = {
         restaurant: {
           id: r.id,
           name: r.name,
+          /** The kitchen's own switch. Customers also need it to be within hours. */
           isOpen: r.isOpen,
+          outsideHours: openNow(r.hours) === false,
+          /** When the hours start next, such as "tomorrow at 11:00 am". */
+          opensNext: nextOpening(r.hours),
           prepMinutes: r.prepMinutes,
           /** True when cooking should wait until a driver has accepted. */
           cookAfterMatch: r.coop.cookAfterMatch,
@@ -334,6 +370,13 @@ export const kitchenRouter = {
         isAvailable: input.isAvailable,
       };
       if (input.id) {
+        const groups = await ctx.db.query.optionGroup.findMany({
+          where: eq(optionGroup.menuItemId, input.id),
+          with: { options: true },
+        });
+        if (lowestPriceCents(input.priceCents, groups) < 0) {
+          throw belowZero(input.name);
+        }
         await ctx.db
           .update(menuItem)
           .set(values)
@@ -413,6 +456,23 @@ export const kitchenRouter = {
         ),
       });
       if (!item) throw new TRPCError({ code: "NOT_FOUND" });
+      for (const g of input.groups) {
+        if (g.maxChoices < g.minChoices) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `"${g.name}" asks for at least ${g.minChoices} but allows only ${g.maxChoices}. Raise the most a customer can choose.`,
+          });
+        }
+        if (g.minChoices > g.options.length) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `"${g.name}" asks for at least ${g.minChoices} but has only ${g.options.length} to choose from. Add more choices.`,
+          });
+        }
+      }
+      if (lowestPriceCents(item.priceCents, input.groups) < 0) {
+        throw belowZero(item.name);
+      }
       await ctx.db.transaction(async (tx) => {
         await tx.delete(optionGroup).where(eq(optionGroup.menuItemId, item.id));
         for (const [gi, g] of input.groups.entries()) {
@@ -421,7 +481,7 @@ export const kitchenRouter = {
             .values({
               menuItemId: item.id,
               name: g.name,
-              minChoices: Math.min(g.minChoices, g.maxChoices),
+              minChoices: g.minChoices,
               maxChoices: g.maxChoices,
               position: gi,
             })
@@ -446,7 +506,7 @@ export const kitchenRouter = {
   profile: roleProcedure
     .input(z.object({ restaurantId: z.uuid() }))
     .query(async ({ ctx, input }) => {
-      requireStaff(ctx.roles, input.restaurantId);
+      const mine = requireStaff(ctx.roles, input.restaurantId);
       const r = await ctx.db.query.restaurant.findFirst({
         where: eq(restaurant.id, input.restaurantId),
         with: {
@@ -480,6 +540,8 @@ export const kitchenRouter = {
           email: s.user.email,
           role: s.role,
           isMe: s.userId === ctx.session.user.id,
+          /** Only an owner can remove people, and not themselves. */
+          canRemove: mine.role === "owner" && s.userId !== ctx.session.user.id,
         })),
         pendingInvites: r.invites.map((i) => ({ id: i.id, email: i.email })),
       };
@@ -557,20 +619,42 @@ export const kitchenRouter = {
     .input(z.object({ restaurantId: z.uuid(), userId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       requireStaff(ctx.roles, input.restaurantId);
-      if (input.userId === ctx.session.user.id) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "You can't remove yourself.",
-        });
-      }
-      await ctx.db
-        .delete(restaurantStaff)
-        .where(
-          and(
-            eq(restaurantStaff.restaurantId, input.restaurantId),
-            eq(restaurantStaff.userId, input.userId),
-          ),
-        );
+      await ctx.db.transaction(async (tx) => {
+        // Locked, so two owners removing each other can't leave nobody.
+        const staff = await tx
+          .select()
+          .from(restaurantStaff)
+          .where(eq(restaurantStaff.restaurantId, input.restaurantId))
+          .orderBy(asc(restaurantStaff.id))
+          .for("update");
+        const owners = staff.filter((s) => s.role === "owner");
+        if (!owners.some((s) => s.userId === ctx.session.user.id)) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "Only an owner of the restaurant can remove people.",
+          });
+        }
+        if (owners.length === 1 && owners[0]?.userId === input.userId) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "A restaurant needs at least one owner.",
+          });
+        }
+        if (input.userId === ctx.session.user.id) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "You can't remove yourself.",
+          });
+        }
+        await tx
+          .delete(restaurantStaff)
+          .where(
+            and(
+              eq(restaurantStaff.restaurantId, input.restaurantId),
+              eq(restaurantStaff.userId, input.userId),
+            ),
+          );
+      });
       return { ok: true };
     }),
 
@@ -579,9 +663,7 @@ export const kitchenRouter = {
     .input(z.object({ restaurantId: z.uuid() }))
     .query(async ({ ctx, input }) => {
       requireStaff(ctx.roles, input.restaurantId);
-      const since = new Date();
-      since.setHours(0, 0, 0, 0);
-      since.setDate(since.getDate() - 29);
+      const since = startOfDay(29);
       const rows = await ctx.db.query.order.findMany({
         where: and(
           eq(order.restaurantId, input.restaurantId),
@@ -596,12 +678,6 @@ export const kitchenRouter = {
         orderBy: desc(order.placedAt),
         with: { items: true },
       });
-      const startOf = (daysAgo: number) => {
-        const d = new Date();
-        d.setHours(0, 0, 0, 0);
-        d.setDate(d.getDate() - daysAgo);
-        return d;
-      };
       const total = (from: Date) => {
         const mine = rows.filter((o) => (o.placedAt ?? o.createdAt) >= from);
         return {
@@ -610,14 +686,14 @@ export const kitchenRouter = {
         };
       };
       const days = Array.from({ length: 14 }, (_, i) => {
-        const from = startOf(13 - i);
-        const to = startOf(12 - i);
+        const from = startOfDay(13 - i);
+        const to = startOfDay(12 - i);
         const mine = rows.filter((o) => {
           const at = o.placedAt ?? o.createdAt;
           return at >= from && (i === 13 || at < to);
         });
         return {
-          day: from,
+          day: dayLabel(from),
           cents: mine.reduce((s, o) => s + o.subtotalCents, 0),
           orders: mine.length,
         };
@@ -632,8 +708,8 @@ export const kitchenRouter = {
         }
       }
       return {
-        today: total(startOf(0)),
-        week: total(startOf(6)),
+        today: total(startOfDay()),
+        week: total(startOfDay(6)),
         month: total(since),
         days,
         topDishes: [...dishes.entries()]

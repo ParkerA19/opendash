@@ -2,6 +2,12 @@
 
 import { useCallback, useSyncExternalStore } from "react";
 
+import {
+  MAX_QUANTITY,
+  newCheckoutKey,
+  repriceLines,
+} from "@opendash/validators";
+
 export interface CartLine {
   key: string;
   menuItemId: string;
@@ -19,6 +25,11 @@ export interface Cart {
   lines: CartLine[];
   /** A note for the kitchen, such as an allergy. */
   note?: string;
+  /**
+   * Sent with the order so a retry can't place it twice. Kept with the cart so
+   * it survives a reload, and dropped when what is in the cart changes.
+   */
+  checkoutKey?: string;
 }
 
 const KEY = "opendash.cart";
@@ -79,9 +90,12 @@ export function useCart() {
       const existing = base.lines.find((l) => l.key === key);
       write({
         ...base,
+        checkoutKey: undefined,
         lines: existing
           ? base.lines.map((l) =>
-              l.key === key ? { ...l, quantity: l.quantity + 1 } : l,
+              l.key === key
+                ? { ...l, quantity: Math.min(MAX_QUANTITY, l.quantity + 1) }
+                : l,
             )
           : [...base.lines, { ...line, key, quantity: 1 }],
       });
@@ -94,8 +108,13 @@ export function useCart() {
     if (!current) return;
     write({
       ...current,
+      checkoutKey: undefined,
       lines: current.lines
-        .map((l) => (l.key === key ? { ...l, quantity } : l))
+        .map((l) =>
+          l.key === key
+            ? { ...l, quantity: Math.min(MAX_QUANTITY, quantity) }
+            : l,
+        )
         .filter((l) => l.quantity > 0),
     });
   }, []);
@@ -103,6 +122,22 @@ export function useCart() {
   const setNote = useCallback((note: string) => {
     const current = read();
     if (current) write({ ...current, note });
+  }, []);
+
+  /** Brings saved prices up to date after the menu changed. */
+  const reprice = useCallback((items: Parameters<typeof repriceLines>[1]) => {
+    const current = read();
+    if (current)
+      write({ ...current, lines: repriceLines(current.lines, items) });
+  }, []);
+
+  /** The key for this checkout: the same one until the cart changes. */
+  const checkoutKey = useCallback(() => {
+    const current = read();
+    if (current?.checkoutKey) return current.checkoutKey;
+    const key = newCheckoutKey();
+    if (current) write({ ...current, checkoutKey: key });
+    return key;
   }, []);
 
   const clear = useCallback(() => write(null), []);
@@ -113,5 +148,15 @@ export function useCart() {
   );
   const count = (cart?.lines ?? []).reduce((sum, l) => sum + l.quantity, 0);
 
-  return { cart, add, setQuantity, setNote, clear, subtotalCents, count };
+  return {
+    cart,
+    add,
+    setQuantity,
+    setNote,
+    reprice,
+    checkoutKey,
+    clear,
+    subtotalCents,
+    count,
+  };
 }

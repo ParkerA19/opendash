@@ -43,21 +43,27 @@ export async function moveOrder(
   input: {
     orderId: string;
     to: OrderStatus;
+    /** Narrows the statuses it may move from, such as only "placed". */
+    from?: OrderStatus[];
     actorId: string | null;
     note?: string;
     set?: Partial<typeof order.$inferInsert>;
   },
 ) {
-  const current = await tx.query.order.findFirst({
-    where: eq(order.id, input.orderId),
-  });
+  // Locked, so two people pressing at once cannot both succeed: the second
+  // waits here and then sees what the first one did.
+  const [current] = await tx
+    .select()
+    .from(order)
+    .where(eq(order.id, input.orderId))
+    .for("update");
   if (!current) throw new TRPCError({ code: "NOT_FOUND" });
 
   const allowedFrom = (Object.keys(ORDER_MOVES) as OrderStatus[]).filter(
-    (from) => ORDER_MOVES[from].includes(input.to),
+    (from) =>
+      ORDER_MOVES[from].includes(input.to) &&
+      (!input.from || input.from.includes(from)),
   );
-  // The status check is part of the UPDATE so two people pressing at once
-  // cannot both succeed.
   const [updated] = await tx
     .update(order)
     .set({ ...input.set, status: input.to })
@@ -119,7 +125,7 @@ export async function moveDelivery(
       code: "CONFLICT",
       message:
         current.status === "claimed" && input.to === "claimed"
-          ? "Another courier already claimed this delivery."
+          ? "Another driver already took this delivery."
           : "This delivery has changed. Refresh and try again.",
     });
   }
@@ -161,6 +167,7 @@ export async function refundAndClose(
   input: {
     orderId: string;
     to: "rejected" | "cancelled";
+    from?: OrderStatus[];
     actorId: string | null;
     note?: string;
   },

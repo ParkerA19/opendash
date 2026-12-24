@@ -2,21 +2,22 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { and, desc, eq, inArray } from "@opendash/db";
+import { and, desc, eq, inArray, sql } from "@opendash/db";
 import {
   account,
   address,
   coopMember,
   courierProfile,
   delivery,
+  invite,
+  message,
   order,
-  restaurantStaff,
   session,
   user,
 } from "@opendash/db/schema";
 import { AddressInput } from "@opendash/validators";
 
-import { applyInvites, getRoles } from "../lib/access";
+import { applyInvites, getRoles, leaveRestaurants } from "../lib/access";
 import { publicProcedure, roleProcedure } from "../trpc";
 
 export const meRouter = {
@@ -156,7 +157,7 @@ export const meRouter = {
   /**
    * Deletes the account. Past orders have to stay for the restaurant's and
    * driver's records, so the person is removed from them: their name, email,
-   * phone, saved addresses, roles and sign-ins all go.
+   * phone, addresses, messages, roles and sign-ins all go.
    */
   deleteAccount: roleProcedure.mutation(async ({ ctx }) => {
     const me = ctx.session.user.id;
@@ -182,7 +183,12 @@ export const meRouter = {
     }
     await ctx.db.transaction(async (tx) => {
       await tx.delete(address).where(eq(address.userId, me));
-      await tx.delete(restaurantStaff).where(eq(restaurantStaff.userId, me));
+      await leaveRestaurants(tx, me);
+      await tx
+        .delete(invite)
+        .where(
+          eq(sql`lower(${invite.email})`, ctx.session.user.email.toLowerCase()),
+        );
       await tx.delete(courierProfile).where(eq(courierProfile.userId, me));
       await tx.delete(coopMember).where(eq(coopMember.userId, me));
       await tx
@@ -190,10 +196,39 @@ export const meRouter = {
         .set({
           customerName: "Deleted account",
           customerPhone: null,
+          dropoffLine1: "Address removed",
           dropoffLine2: null,
           dropoffNotes: null,
+          dropoffLat: null,
+          dropoffLng: null,
+          note: null,
         })
         .where(eq(order.customerId, me));
+      // The delivery has its own copy of who and where.
+      await tx
+        .update(delivery)
+        .set({
+          dropoffName: "Deleted account",
+          dropoffPhone: null,
+          dropoffLine1: "Address removed",
+          dropoffLine2: null,
+          dropoffNotes: null,
+          dropoffLat: null,
+          dropoffLng: null,
+        })
+        .where(
+          inArray(
+            delivery.orderId,
+            tx
+              .select({ id: order.id })
+              .from(order)
+              .where(eq(order.customerId, me)),
+          ),
+        );
+      await tx
+        .update(message)
+        .set({ body: "Message removed" })
+        .where(eq(message.senderId, me));
       await tx.delete(session).where(eq(session.userId, me));
       await tx.delete(account).where(eq(account.userId, me));
       await tx

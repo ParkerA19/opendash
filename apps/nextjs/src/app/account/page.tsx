@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
+import { errorText } from "@opendash/validators";
 
 import { setExperience } from "~/components/experience";
 import { Gate, Page } from "~/components/header";
@@ -57,7 +58,7 @@ function Profile({ me }: { me: Me }) {
         </p>
         {save.error ? (
           <div className="sm:col-span-2">
-            <Notice tone="red">{save.error.message}</Notice>
+            <Notice tone="red">{errorText(save.error)}</Notice>
           </div>
         ) : null}
         <div className="flex items-center gap-3 sm:col-span-2">
@@ -164,7 +165,7 @@ function AddressForm({
         </Field>
         {save.error ? (
           <div className="sm:col-span-6">
-            <Notice tone="red">{save.error.message}</Notice>
+            <Notice tone="red">{errorText(save.error)}</Notice>
           </div>
         ) : null}
         <div className="flex justify-end gap-2 sm:col-span-6">
@@ -266,7 +267,7 @@ function DeleteAccount() {
       </p>
       {remove.error ? (
         <div className="mt-3">
-          <Notice tone="red">{remove.error.message}</Notice>
+          <Notice tone="red">{errorText(remove.error)}</Notice>
         </div>
       ) : null}
       <Button

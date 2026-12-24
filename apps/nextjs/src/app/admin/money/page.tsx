@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
-import { formatCents } from "@opendash/validators";
+import { errorText, formatCents } from "@opendash/validators";
 
 import { AdminTabs } from "~/components/admin-tabs";
 import { Gate, Page } from "~/components/header";
@@ -25,7 +25,8 @@ function Owed({
   const queryClient = useQueryClient();
   const paid = useMutation(
     trpc.admin.markPaidOut.mutationOptions({
-      onSuccess: () =>
+      // Also after an error, which can mean the amount has just changed.
+      onSettled: () =>
         queryClient.invalidateQueries({ queryKey: trpc.admin.pathKey() }),
     }),
   );
@@ -42,7 +43,9 @@ function Owed({
                 <tr className="border-b">
                   <th className="px-4 py-2 font-medium">Name</th>
                   <th className="px-4 py-2 text-right font-medium">Owed</th>
-                  <th className="px-4 py-2 text-right font-medium">Paid out</th>
+                  <th className="px-4 py-2 text-right font-medium">
+                    Paid out, last 30 days
+                  </th>
                   <th className="px-4 py-2" />
                 </tr>
               </thead>
@@ -68,7 +71,11 @@ function Owed({
                                 `Record that ${formatCents(r.owedCents)} was paid to ${r.name}? This only updates the record. It does not move money.`,
                               )
                             )
-                              paid.mutate({ type: r.type, id: r.id });
+                              paid.mutate({
+                                type: r.type,
+                                id: r.id,
+                                owedCents: r.owedCents,
+                              });
                           }}
                         >
                           Mark paid
@@ -84,7 +91,7 @@ function Owed({
       </div>
       {paid.error ? (
         <div className="mt-3">
-          <Notice tone="red">{paid.error.message}</Notice>
+          <Notice tone="red">{errorText(paid.error)}</Notice>
         </div>
       ) : null}
     </section>
@@ -144,7 +151,8 @@ function MoneyView() {
       </section>
       <Notice tone="amber">
         Test payments are on, so no money has moved. “Mark paid” records a
-        payout you made yourself.
+        payout you made yourself. “Owed” counts every delivered order that has
+        not been marked paid, however old.
       </Notice>
       <Owed
         title="Restaurants"

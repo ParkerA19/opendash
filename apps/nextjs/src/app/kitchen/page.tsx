@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
-import { formatCents } from "@opendash/validators";
+import { errorText, formatCents } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
 import {
@@ -86,7 +86,11 @@ function Board({ restaurantId }: { restaurantId: string }) {
       setError(null);
       return refresh();
     },
-    onError: (e: { message: string }) => setError(e.message),
+    onError: (e: unknown) => {
+      setError(errorText(e));
+      // Someone else may have moved the order, so show how it stands now.
+      void refresh();
+    },
   };
   const accept = useMutation(trpc.kitchen.accept.mutationOptions(options));
   const reject = useMutation(trpc.kitchen.reject.mutationOptions(options));
@@ -124,7 +128,11 @@ function Board({ restaurantId }: { restaurantId: string }) {
         </Link>
         <div className="flex items-center gap-3 rounded-lg border px-3 py-2">
           <span className="text-sm font-medium">
-            {restaurant.isOpen ? "Taking orders" : "Paused"}
+            {!restaurant.isOpen
+              ? "Paused"
+              : restaurant.outsideHours
+                ? "Closed for now"
+                : "Taking orders"}
           </span>
           <Switch
             label="Taking orders"
@@ -139,6 +147,21 @@ function Board({ restaurantId }: { restaurantId: string }) {
           <Notice tone="amber">
             New orders are paused. Customers see you as closed until you switch
             this back on.
+          </Notice>
+        </div>
+      ) : restaurant.outsideHours ? (
+        <div className="mt-4">
+          <Notice tone="amber">
+            You are outside your opening hours, so customers see you as closed.
+            {restaurant.opensNext
+              ? ` You start taking orders again ${restaurant.opensNext}.`
+              : ""}{" "}
+            <Link
+              href="/kitchen/restaurant"
+              className="font-semibold underline"
+            >
+              Change your hours
+            </Link>
           </Notice>
         </div>
       ) : null}

@@ -26,6 +26,7 @@ import {
   advanceMatching,
   claimDelivery,
 } from "../lib/matching";
+import { dayLabel, startOfDay } from "../lib/time";
 import { roleProcedure } from "../trpc";
 
 async function setCourierState(
@@ -74,13 +75,6 @@ function totals(rows: (typeof delivery.$inferSelect)[], since: Date) {
     tipCents: mine.reduce((s, d) => s + d.tipCents, 0),
     deliveries: mine.length,
   };
-}
-
-function startOfDay(daysAgo = 0) {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - daysAgo);
-  return d;
 }
 
 export const courierRouter = {
@@ -226,6 +220,8 @@ export const courierRouter = {
             eq(message.orderId, d.orderId),
             eq(message.senderRole, "customer"),
             isNull(message.readAt),
+            // Not what was said to a driver before them.
+            d.claimedAt ? gte(message.createdAt, d.claimedAt) : undefined,
           ),
         )
       : 0;
@@ -507,8 +503,7 @@ export const courierRouter = {
       { day: Date; payCents: number; tipCents: number; deliveries: number }
     >();
     for (const d of rows) {
-      const day = new Date(d.deliveredAt ?? d.createdAt);
-      day.setHours(0, 0, 0, 0);
+      const day = dayLabel(startOfDay(0, d.deliveredAt ?? d.createdAt));
       const key = day.toISOString();
       const entry = days.get(key) ?? {
         day,

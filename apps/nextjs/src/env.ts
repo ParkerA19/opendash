@@ -17,6 +17,8 @@ export const env = createEnv({
    */
   server: {
     POSTGRES_URL: z.url(),
+    /** Lets a hosted scheduler call /api/tick. Not needed to run locally. */
+    CRON_SECRET: z.string().min(16).optional(),
   },
 
   /**

@@ -116,14 +116,16 @@ export default function HomePage() {
                   href={`/r/${r.slug}`}
                   className={cn(
                     "block h-full rounded-xl border p-5 transition-colors",
-                    r.isOpen
+                    r.isOpen && !r.tooFarFrom
                       ? "hover:border-primary"
                       : "bg-muted hover:border-foreground/30",
                   )}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <h2 className="text-lg font-bold">{r.name}</h2>
-                    {r.isOpen ? (
+                    {r.tooFarFrom ? (
+                      <Chip tone="amber">Too far</Chip>
+                    ) : r.isOpen ? (
                       <Chip tone="green">Open</Chip>
                     ) : (
                       <Chip>Closed</Chip>
@@ -136,9 +138,11 @@ export default function HomePage() {
                     <p className="mt-2 text-sm">{r.description}</p>
                   ) : null}
                   <p className="text-muted-foreground mt-3 text-sm">
-                    {r.isOpen
-                      ? `About ${r.prepMinutes + 15} min · Delivery from ${formatCents(r.deliveryFromCents)}`
-                      : "Not taking orders right now"}
+                    {r.tooFarFrom
+                      ? `Doesn’t deliver to ${r.tooFarFrom}`
+                      : r.isOpen
+                        ? `About ${r.prepMinutes + 15} min · Delivery from ${formatCents(r.deliveryFromCents)}`
+                        : "Not taking orders right now"}
                   </p>
                 </Link>
               </li>

@@ -32,6 +32,7 @@ import {
 } from "../lib/flow";
 import { advanceMatching, claimDelivery, isOnline } from "../lib/matching";
 import { FINAL_STATUSES } from "../lib/money";
+import { locate, requireCityZip, spotOf } from "../lib/places";
 import { describeProblem } from "../lib/problems";
 import { sweepUnanswered } from "../lib/tick";
 import { roleProcedure } from "../trpc";
@@ -124,7 +125,10 @@ export const adminRouter = {
         where: and(eq(order.coopId, coopId), gte(order.createdAt, since)),
         orderBy: desc(order.createdAt),
         limit: 100,
-        with: { restaurant: true, delivery: { with: { courier: true } } },
+        with: {
+          restaurant: { with: { address: true } },
+          delivery: { with: { courier: true } },
+        },
       }),
       ctx.db.query.courierProfile.findMany({
         where: eq(courierProfile.coopId, coopId),
@@ -175,6 +179,13 @@ export const adminRouter = {
         customerPhone: o.customerPhone,
         placedAt: o.placedAt,
         totalCents: o.totalCents,
+        /** Where it goes from and to, for the map. */
+        pickup: spotOf(o.restaurant.address),
+        dropoff: {
+          lat: o.dropoffLat,
+          lng: o.dropoffLng,
+          approximate: o.dropoffApproximate,
+        },
         delivery: o.delivery
           ? {
               id: o.delivery.id,
@@ -243,6 +254,7 @@ export const adminRouter = {
         driveAllowanceMinutes: c.driveAllowanceMinutes,
         minutesPerMile: c.minutesPerMile,
         fallbackTripTenthMiles: c.fallbackTripTenthMiles,
+        maxDeliveryMiles: c.maxDeliveryMiles,
         offerSeconds: c.offerSeconds,
         openToAllSeconds: c.openToAllSeconds,
         noDriverNoticeSeconds: c.noDriverNoticeSeconds,
@@ -289,6 +301,7 @@ export const adminRouter = {
         minHourlyCents: z.number().int().min(0).max(10000),
         driveAllowanceMinutes: z.number().int().min(0).max(60),
         minutesPerMile: z.number().int().min(1).max(30),
+        maxDeliveryMiles: z.number().min(0.5).max(30),
         offerSeconds: z.number().int().min(10).max(300),
         openToAllSeconds: z.number().int().min(0).max(3600),
         noDriverNoticeSeconds: z.number().int().min(60).max(7200),
@@ -317,6 +330,8 @@ export const adminRouter = {
     )
     .mutation(async ({ ctx, input }) => {
       const coopId = requireAdminCoop(ctx.roles);
+      requireCityZip(input.address.postalCode);
+      const spot = await locate(input.address);
       return ctx.db.transaction(async (tx) => {
         const base = slugify(input.name) || "restaurant";
         const taken = await tx.query.restaurant.findFirst({
@@ -327,7 +342,7 @@ export const adminRouter = {
           : base;
         const [addr] = await tx
           .insert(address)
-          .values({ ...input.address })
+          .values({ ...input.address, ...spot })
           .returning();
         if (!addr) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
         const [created] = await tx

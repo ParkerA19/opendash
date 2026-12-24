@@ -28,6 +28,7 @@ import {
 import { requireStaff } from "../lib/access";
 import { moveOrder, refundAndClose } from "../lib/flow";
 import { advanceMatching } from "../lib/matching";
+import { relocate, requireCityZip, spotOf } from "../lib/places";
 import { describeProblem } from "../lib/problems";
 import { sweepUnanswered } from "../lib/tick";
 import { dayLabel, nextOpening, openNow, startOfDay } from "../lib/time";
@@ -152,6 +153,7 @@ export const kitchenRouter = {
       if (!o) throw new TRPCError({ code: "NOT_FOUND" });
       requireStaff(ctx.roles, o.restaurantId);
 
+      const pickup = spotOf(o.restaurant.address);
       const now = Date.now();
       const readyAt = new Date(now + input.readyInMinutes * 60 * 1000);
       // Drivers are offered the order shortly before the food is ready, so
@@ -186,8 +188,9 @@ export const kitchenRouter = {
             pickupPhone: o.restaurant.phone,
             pickupLine1: o.restaurant.address.line1,
             pickupCity: o.restaurant.address.city,
-            pickupLat: o.restaurant.address.lat,
-            pickupLng: o.restaurant.address.lng,
+            pickupLat: pickup.lat,
+            pickupLng: pickup.lng,
+            pickupApproximate: pickup.approximate,
             dropoffName: o.customerName,
             dropoffPhone: o.customerPhone,
             dropoffLine1: o.dropoffLine1,
@@ -195,6 +198,7 @@ export const kitchenRouter = {
             dropoffCity: o.dropoffCity,
             dropoffLat: o.dropoffLat,
             dropoffLng: o.dropoffLng,
+            dropoffApproximate: o.dropoffApproximate,
             dropoffNotes: o.dropoffNotes,
             courierPayCents: o.deliveryPayCents + o.tipCents,
             basePayCents: o.deliveryPayCents,
@@ -657,6 +661,8 @@ export const kitchenRouter = {
           city: r.address.city,
           state: r.address.state,
           postalCode: r.address.postalCode,
+          /** Only the middle of the ZIP code is known, not the door. */
+          approximate: r.address.approximate || r.address.lat == null,
         },
         staff: r.staff.map((s) => ({
           userId: s.userId,
@@ -694,9 +700,8 @@ export const kitchenRouter = {
         with: { address: true },
       });
       if (!r) throw new TRPCError({ code: "NOT_FOUND" });
-      const moved =
-        r.address.line1 !== input.address.line1 ||
-        r.address.postalCode !== input.address.postalCode;
+      requireCityZip(input.address.postalCode);
+      const spot = await relocate(r.address, input.address);
       await ctx.db.transaction(async (tx) => {
         await tx
           .update(restaurant)
@@ -717,8 +722,7 @@ export const kitchenRouter = {
             city: input.address.city,
             state: input.address.state,
             postalCode: input.address.postalCode,
-            // A new street address has no map position until it is looked up.
-            ...(moved ? { lat: null, lng: null } : {}),
+            ...spot,
           })
           .where(eq(address.id, r.addressId));
       });

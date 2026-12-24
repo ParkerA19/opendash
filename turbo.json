@@ -49,6 +49,8 @@
     "POSTGRES_URL",
     "AUTH_DEV_OTP",
     "CRON_SECRET",
+    "GEOCODER_URL",
+    "NEXT_PUBLIC_MAP_TILES_URL",
     "AUTH_SECRET",
     "PORT"
   ],

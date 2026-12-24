@@ -105,6 +105,21 @@ export function Input({ className, ...props }: React.ComponentProps<"input">) {
   return <input {...props} className={cn(inputClass, className)} />;
 }
 
+/** A five digit ZIP code, with or without the extra four. */
+export function ZipInput(props: React.ComponentProps<"input">) {
+  return (
+    <Input
+      required
+      inputMode="numeric"
+      autoComplete="postal-code"
+      pattern="[0-9]{5}(-[0-9]{4})?"
+      title="A ZIP code with 5 numbers"
+      maxLength={10}
+      {...props}
+    />
+  );
+}
+
 export function Switch({
   checked,
   onChange,

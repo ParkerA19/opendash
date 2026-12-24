@@ -29,7 +29,7 @@ export interface Trip {
   /** Restaurant to customer, by road. */
   miles: number;
   minutes: number;
-  /** True when an address had no map position and a typical trip was assumed. */
+  /** True when an address had no exact map position, so this is a rough guess. */
   assumed: boolean;
 }
 
@@ -50,6 +50,26 @@ export function straightLineMiles(
     Math.sin(dLat / 2) ** 2 +
     Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
   return 3958.8 * 2 * Math.asin(Math.sqrt(h));
+}
+
+/**
+ * What is wrong with a ZIP code, or null when OpenDash delivers there. New
+ * York City has the 100 to 104, 111 to 114 and 116 ZIP codes, plus 11004 and
+ * 11005 in Queens. The rest of 110 is Nassau County.
+ */
+export function zipProblem(postalCode: string): string | null {
+  const zip = postalCode.trim();
+  if (!/^\d{5}(-\d{4})?$/.test(zip)) {
+    return "Check the ZIP code. It should be 5 numbers.";
+  }
+  return /^(10[0-4]|11[1-46])|^1100[45]/.test(zip)
+    ? null
+    : "OpenDash only delivers in New York City for now.";
+}
+
+/** "1 mile", "5 miles" or "7.2 miles". */
+export function milesText(miles: number): string {
+  return `${miles} ${miles === 1 ? "mile" : "miles"}`;
 }
 
 export function estimateTrip(
@@ -275,6 +295,7 @@ const FIELD_NAMES: Record<string, string> = {
   readyInMinutes: "ready time",
   items: "items",
   amountCents: "refund amount",
+  maxDeliveryMiles: "farthest delivery",
   reply: "reply",
 };
 
@@ -426,6 +447,9 @@ export const AddressInput = z.object({
   state: z.string().trim().min(2).max(30),
   postalCode: z.string().trim().min(3).max(12),
   notes: z.string().trim().max(240).optional(),
+  /** Where it is on the map, when the phone has looked it up. */
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
 });
 export type AddressInput = z.infer<typeof AddressInput>;
 

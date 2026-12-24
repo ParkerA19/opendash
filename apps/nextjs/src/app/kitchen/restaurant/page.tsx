@@ -7,7 +7,15 @@ import type { RouterOutputs } from "@opendash/api";
 import { errorText } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
-import { Button, Card, Field, Input, Notice, Switch } from "~/components/ui";
+import {
+  Button,
+  Card,
+  Field,
+  Input,
+  Notice,
+  Switch,
+  ZipInput,
+} from "~/components/ui";
 import { useMyRestaurant } from "~/components/use-restaurant";
 import { useTRPC } from "~/trpc/react";
 
@@ -118,6 +126,13 @@ function Details({ profile }: { profile: Profile }) {
 
       <Card>
         <h2 className="text-lg font-bold">Address</h2>
+        {profile.address.approximate ? (
+          <p className="text-muted-foreground mt-1 text-sm">
+            Approximate location: we only know your ZIP code area on the map, so
+            delivery distances are a rough guess. Saving this address in the
+            phone app finds the exact spot.
+          </p>
+        ) : null}
         <div className="mt-4 grid gap-4 sm:grid-cols-6">
           <Field label="Street address" className="sm:col-span-4">
             <Input
@@ -147,12 +162,7 @@ function Details({ profile }: { profile: Profile }) {
             />
           </Field>
           <Field label="ZIP" className="sm:col-span-2">
-            <Input
-              required
-              minLength={3}
-              value={f.postalCode}
-              onChange={set("postalCode")}
-            />
+            <ZipInput value={f.postalCode} onChange={set("postalCode")} />
           </Field>
         </div>
       </Card>

@@ -22,45 +22,23 @@ import {
   asksForItems,
   computeTotals,
   deliveryPriceCents,
-  estimateTrip,
   formulaPayCents,
   PlaceOrderInput,
   REPORT_HOURS,
   ReportProblemInput,
-  straightLineMiles,
 } from "@opendash/validators";
 
-import type { DbOrTx } from "../lib/db";
 import { doorWait } from "../lib/door";
 import { PriceChangedError } from "../lib/errors";
 import { moveOrder, refundAndClose } from "../lib/flow";
 import { advanceMatching } from "../lib/matching";
-import { ratesOf, settle, writeLedger } from "../lib/money";
+import { settle, writeLedger } from "../lib/money";
 import { hold } from "../lib/payments";
+import { deliveryProblem, locateFor, tripFor } from "../lib/places";
 import { describeProblem } from "../lib/problems";
 import { autoCancelAt, sweepUnanswered } from "../lib/tick";
 import { takingOrders } from "../lib/time";
 import { protectedProcedure, publicProcedure, roleProcedure } from "../trpc";
-
-/**
- * Where an address is on the map. There is no geocoding service yet, so this
- * only knows addresses the customer has saved with a position.
- */
-async function findCoords(
-  db: DbOrTx,
-  userId: string | null,
-  dropoff: { line1: string; postalCode: string },
-) {
-  if (!userId) return { lat: null, lng: null };
-  const saved = await db.query.address.findFirst({
-    where: and(
-      eq(address.userId, userId),
-      eq(sql`lower(${address.line1})`, dropoff.line1.trim().toLowerCase()),
-      eq(address.postalCode, dropoff.postalCode.trim()),
-    ),
-  });
-  return { lat: saved?.lat ?? null, lng: saved?.lng ?? null };
-}
 
 /** Whether the customer has waited long enough to be told and given a choice. */
 function noDriverNotice(o: {
@@ -129,7 +107,12 @@ export const orderRouter = {
       z.object({
         restaurantId: z.uuid(),
         dropoff: z
-          .object({ line1: z.string(), postalCode: z.string() })
+          .object({
+            line1: z.string().max(120),
+            postalCode: z.string().max(12),
+            lat: z.number().min(-90).max(90).optional(),
+            lng: z.number().min(-180).max(180).optional(),
+          })
           .optional(),
       }),
     )
@@ -139,17 +122,22 @@ export const orderRouter = {
         with: { coop: true, address: true },
       });
       if (!r) throw new TRPCError({ code: "NOT_FOUND" });
-      const rates = ratesOf(r.coop);
-      const coords = input.dropoff
-        ? await findCoords(ctx.db, ctx.session?.user.id ?? null, input.dropoff)
-        : { lat: null, lng: null };
-      const trip = estimateTrip(straightLineMiles(r.address, coords), rates);
+      const me = ctx.session?.user.id;
+      const spot =
+        input.dropoff && me
+          ? await locateFor(ctx.db, me, input.dropoff)
+          : { lat: null, lng: null, approximate: false };
+      const { rates, trip } = tripFor(r, spot);
       return {
         deliveryFeeCents: deliveryPriceCents(trip, rates),
         driverPayCents: formulaPayCents(trip, rates),
         trip,
         /** Why the restaurant can't take an order now, or null when it can. */
         closedMessage: takingOrders(r).message,
+        /** Why it can't be delivered to this address, or null when it can. */
+        addressMessage: input.dropoff
+          ? deliveryProblem(r, input.dropoff.postalCode, trip)
+          : null,
         fees: {
           serviceFeeBps: r.coop.serviceFeeBps,
           passProcessingFee: r.coop.passProcessingFee,
@@ -186,6 +174,16 @@ export const orderRouter = {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
           message: taking.message,
+        });
+      }
+
+      const spot = await locateFor(ctx.db, ctx.session.user.id, input.dropoff);
+      const { rates, trip } = tripFor(r, spot);
+      const undeliverable = deliveryProblem(r, input.dropoff.postalCode, trip);
+      if (undeliverable) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: undeliverable,
         });
       }
 
@@ -256,13 +254,6 @@ export const orderRouter = {
         (sum, p) => sum + p.unitPriceCents * p.line.quantity,
         0,
       );
-      const rates = ratesOf(r.coop);
-      const coords = await findCoords(
-        ctx.db,
-        ctx.session.user.id,
-        input.dropoff,
-      );
-      const trip = estimateTrip(straightLineMiles(r.address, coords), rates);
       // The most this order can cost. It is held on the card now and the
       // final amount is charged at delivery.
       const totals = computeTotals({
@@ -302,8 +293,9 @@ export const orderRouter = {
             dropoffState: input.dropoff.state,
             dropoffPostalCode: input.dropoff.postalCode,
             dropoffNotes: input.dropoff.notes,
-            dropoffLat: coords.lat,
-            dropoffLng: coords.lng,
+            dropoffLat: spot.lat,
+            dropoffLng: spot.lng,
+            dropoffApproximate: spot.approximate,
             note: input.note,
             ...totals,
             holdCents: totals.totalCents,
@@ -398,7 +390,11 @@ export const orderRouter = {
             state: input.dropoff.state,
             postalCode: input.dropoff.postalCode,
             notes: input.dropoff.notes,
+            ...spot,
           });
+        } else if (!spot.approximate) {
+          // It may have been saved before its exact position was known.
+          await tx.update(address).set(spot).where(eq(address.id, known.id));
         }
 
         return { id: created.id, number: created.number };
@@ -626,6 +622,9 @@ export const orderRouter = {
               pickedUpAt: o.delivery.pickedUpAt,
               pickup: point(o.delivery.pickupLat, o.delivery.pickupLng),
               dropoff: point(o.delivery.dropoffLat, o.delivery.dropoffLng),
+              /** The pin is only the middle of the ZIP code, not the door. */
+              pickupApproximate: o.delivery.pickupApproximate,
+              dropoffApproximate: o.delivery.dropoffApproximate,
               /**
                * Where the driver is, shared only while they are on this
                * delivery and only when the position is recent.

@@ -330,6 +330,7 @@ export const courierRouter = {
         city: d.pickupCity,
         lat: d.pickupLat,
         lng: d.pickupLng,
+        approximate: d.pickupApproximate,
       },
       dropoff: {
         name: d.dropoffName,
@@ -340,6 +341,7 @@ export const courierRouter = {
         notes: d.dropoffNotes,
         lat: d.dropoffLat,
         lng: d.dropoffLng,
+        approximate: d.dropoffApproximate,
       },
       arrivedAt: d.arrivedAt,
       pickedUpAt: d.pickedUpAt,

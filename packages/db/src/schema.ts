@@ -115,6 +115,8 @@ export const coop = pgTable("coop", (t) => ({
   minutesPerMile: t.integer().notNull().default(5),
   /** Trip length assumed when an address has no map position, in tenths of a mile. */
   fallbackTripTenthMiles: t.integer().notNull().default(15),
+  /** The longest trip, restaurant to customer, that can be ordered. */
+  maxDeliveryMiles: t.doublePrecision().notNull().default(5),
   /** How long one driver has to answer an offer. */
   offerSeconds: t.integer().notNull().default(30),
   /** After this long every online driver can see and take the delivery. */
@@ -201,6 +203,8 @@ export const address = pgTable("address", (t) => ({
   postalCode: t.text().notNull(),
   lat: t.doublePrecision(),
   lng: t.doublePrecision(),
+  /** The position is only the middle of the ZIP code, not the real door. */
+  approximate: t.boolean().notNull().default(false),
   notes: t.text(),
   createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
 }));
@@ -368,6 +372,7 @@ export const order = pgTable(
     dropoffPostalCode: t.text().notNull(),
     dropoffLat: t.doublePrecision(),
     dropoffLng: t.doublePrecision(),
+    dropoffApproximate: t.boolean().notNull().default(false),
     dropoffNotes: t.text(),
     subtotalCents: t.integer().notNull(),
     deliveryFeeCents: t.integer().notNull(),
@@ -458,6 +463,7 @@ export const delivery = pgTable(
     pickupCity: t.text().notNull(),
     pickupLat: t.doublePrecision(),
     pickupLng: t.doublePrecision(),
+    pickupApproximate: t.boolean().notNull().default(false),
     dropoffName: t.text().notNull(),
     dropoffPhone: t.text(),
     dropoffLine1: t.text().notNull(),
@@ -465,6 +471,7 @@ export const delivery = pgTable(
     dropoffCity: t.text().notNull(),
     dropoffLat: t.doublePrecision(),
     dropoffLng: t.doublePrecision(),
+    dropoffApproximate: t.boolean().notNull().default(false),
     dropoffNotes: t.text(),
     /** Base pay plus tip. */
     courierPayCents: t.integer().notNull(),

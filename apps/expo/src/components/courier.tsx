@@ -734,6 +734,12 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
             ? "Finding the route."
             : "Turn on location to see your route here."}
       </Muted>
+      {(atPickup ? job.pickup : job.dropoff).approximate ? (
+        <Notice>
+          Approximate location. The pin shows the middle of the ZIP code, so go
+          by the written address.
+        </Notice>
+      ) : null}
     </View>
   ) : null;
 

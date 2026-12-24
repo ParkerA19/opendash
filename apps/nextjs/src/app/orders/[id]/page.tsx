@@ -12,12 +12,14 @@ import {
   failedText,
   formatCents,
   NO_ANSWER_REASON,
+  straightLineMiles,
   VEHICLE_LABEL,
 } from "@opendash/validators";
 
 import { useNewIds, useTabTitle } from "~/components/alerts";
 import { Gate, Page } from "~/components/header";
 import { ProblemReports, ReportProblem } from "~/components/order-problems";
+import { TripMap } from "~/components/trip-map";
 import {
   Button,
   buttonClass,
@@ -38,50 +40,62 @@ const STEPS = [
   { status: "delivered", label: "Delivered" },
 ] as const;
 
-/** Messages with the driver, open while they have the order. */
-interface Point {
-  lat: number;
-  lng: number;
-}
+type OrderDelivery = NonNullable<RouterOutputs["order"]["byId"]["delivery"]>;
 
-function milesBetween(a: Point, b: Point) {
-  const rad = Math.PI / 180;
-  const x = (b.lng - a.lng) * rad * Math.cos(((a.lat + b.lat) / 2) * rad);
-  const y = (b.lat - a.lat) * rad;
-  return (Math.sqrt(x * x + y * y) * 6371) / 1.609;
-}
-
-/**
- * Where the driver is, in words. The phone app shows the same position on a
- * live map; the website gets one when a map provider is chosen.
- */
+/** Where the driver is, in words and on a map that says the same thing. */
 function DriverSpot({
-  name,
-  driver,
-  next,
-  pickedUp,
+  delivery: d,
+  restaurantName,
 }: {
-  name: string;
-  driver: Point & { seenAt: Date };
-  next: Point | null;
-  pickedUp: boolean;
+  delivery: OrderDelivery;
+  restaurantName: string;
 }) {
-  const miles = next ? milesBetween(driver, next) : null;
+  const name = d.courierFirstName ?? "Your driver";
+  const pickedUp = d.status === "picked_up";
+  const next = pickedUp ? d.dropoff : d.pickup;
+  const miles = d.driver && next ? straightLineMiles(d.driver, next) : null;
   const where = pickedUp ? "you" : "the restaurant";
+  const says = !d.driver
+    ? `${name}’s location shows here once they are on the move.`
+    : miles == null
+      ? `${name} is ${pickedUp ? "on the way to you" : "heading to the restaurant"}.`
+      : miles < 0.1
+        ? `${name} is right by ${where}.`
+        : `${name} is about ${miles.toFixed(1)} mi from ${where}.`;
+  const stops = [
+    ...(d.pickup ? [{ ...d.pickup, letter: "R" }] : []),
+    ...(d.dropoff ? [{ ...d.dropoff, letter: "H" }] : []),
+  ];
   return (
     <Card>
-      <h2 className="text-lg font-bold">Where {name} is</h2>
-      <p className="mt-1">
-        {miles == null
-          ? `${name} is ${pickedUp ? "on the way to you" : "heading to the restaurant"}.`
-          : miles < 0.1
-            ? `${name} is right by ${where}.`
-            : `${name} is about ${miles.toFixed(1)} mi from ${where}.`}
-      </p>
-      <p className="text-muted-foreground mt-1 text-sm">
-        Updated {timeOf(driver.seenAt)}. Follow along on a live map in the phone
-        app.
-      </p>
+      <h2 className="text-lg font-bold">
+        Where {d.courierFirstName ?? "your driver"} is
+      </h2>
+      {stops.length > 0 || d.driver ? (
+        <div className="mt-3">
+          <TripMap
+            stops={stops}
+            driver={
+              d.driver
+                ? {
+                    lat: d.driver.lat,
+                    lng: d.driver.lng,
+                    letter: name.charAt(0).toUpperCase(),
+                  }
+                : null
+            }
+            toward={next}
+            label={`Map with ${restaurantName}, marked R, and your address, marked H. ${says}`}
+            approximate={d.pickupApproximate || d.dropoffApproximate}
+          />
+        </div>
+      ) : null}
+      <p className="mt-3">{says}</p>
+      {d.driver ? (
+        <p className="text-muted-foreground mt-1 text-sm">
+          Updated {timeOf(d.driver.seenAt)}.
+        </p>
+      ) : null}
     </Card>
   );
 }
@@ -124,6 +138,7 @@ function DoorWait({
   );
 }
 
+/** Messages with the driver, open while they have the order. */
 function Chat({ orderId, driver }: { orderId: string; driver: string }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -495,16 +510,11 @@ function OrderView({ id }: { id: string }) {
           </Card>
         )}
 
-        {o.delivery?.driver ? (
+        {o.delivery?.status === "claimed" ||
+        o.delivery?.status === "picked_up" ? (
           <DriverSpot
-            name={o.delivery.courierFirstName ?? "Your driver"}
-            driver={o.delivery.driver}
-            next={
-              o.delivery.status === "picked_up"
-                ? o.delivery.dropoff
-                : o.delivery.pickup
-            }
-            pickedUp={o.delivery.status === "picked_up"}
+            delivery={o.delivery}
+            restaurantName={o.restaurant.name}
           />
         ) : null}
 

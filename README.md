@@ -132,8 +132,29 @@ money. See `packages/api/src/lib/payments.ts`.
   seconds, including while Maps is in front, and stops when the delivery ends.
   While they are only online it is read just while the app is open. See
   `apps/expo/src/utils/tracking.ts`.
-- The customer sees the driver on a map in the app, and a distance in words on
-  the website.
+- The customer sees the driver on a live map in the app and on the website. The
+  website draws a straight dashed line, not a route
+  (`apps/nextjs/src/components/trip-map.tsx`).
+- The website's map pictures come from OpenStreetMap's public tile server by
+  default. That server is not meant for a busy site, so a production deployment
+  should set `NEXT_PUBLIC_MAP_TILES_URL` to its own tile provider and add any
+  credit that provider asks for. Tile requests carry tile numbers and no names
+  or addresses, but the tile server does see the visitor's IP address and which
+  part of the city they are looking at.
+
+### Addresses and the delivery area
+
+- The phone app looks addresses up with the phone's own geocoder (Apple's on
+  iOS), which needs no key.
+- The website has no lookup by default. Set `GEOCODER_URL` to a
+  Nominatim-compatible server you run and new addresses are placed exactly.
+  There is no public default on purpose: it would send customers' addresses to
+  an outside company.
+- Without either, an address is placed at the middle of its ZIP code and marked
+  as approximate. The ZIP code points in `packages/api/src/lib/zips.ts` come
+  from the U.S. Census Bureau.
+- "Farthest delivery" on `/admin/setup` sets how far a restaurant delivers (5
+  miles to start with), and addresses outside New York City are refused.
 
 Adding a native package means regenerating and rebuilding the iOS app:
 `pnpm exec expo prebuild --platform ios`, then `pod install` in
@@ -142,8 +163,7 @@ Adding a native package means regenerating and rebuilding the iOS app:
 ### Not wired up yet
 
 These need outside accounts: real cards and payouts (Stripe), emailed sign-in
-codes, address lookup (new addresses are assumed to be 1.5 miles away), a map
-on the website, and push notifications (Apple developer account).
+codes, and push notifications (Apple developer account).
 
 ### Checks
 

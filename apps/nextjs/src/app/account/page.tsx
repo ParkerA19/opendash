@@ -9,7 +9,15 @@ import { errorText } from "@opendash/validators";
 
 import { setExperience } from "~/components/experience";
 import { Gate, Page } from "~/components/header";
-import { Button, Card, Field, Input, Modal, Notice } from "~/components/ui";
+import {
+  Button,
+  Card,
+  Field,
+  Input,
+  Modal,
+  Notice,
+  ZipInput,
+} from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
 type Me = NonNullable<RouterOutputs["me"]["get"]>;
@@ -99,6 +107,10 @@ function AddressForm({
   const save = useMutation(
     trpc.me.saveAddress.mutationOptions({
       onSuccess: async () => {
+        // Which restaurants are close enough may have changed.
+        void queryClient.invalidateQueries({
+          queryKey: trpc.restaurant.list.queryKey(),
+        });
         await queryClient.invalidateQueries({ queryKey: trpc.me.pathKey() });
         onDone();
       },
@@ -153,12 +165,7 @@ function AddressForm({
           />
         </Field>
         <Field label="ZIP" className="sm:col-span-2">
-          <Input
-            required
-            minLength={3}
-            value={f.postalCode}
-            onChange={set("postalCode")}
-          />
+          <ZipInput value={f.postalCode} onChange={set("postalCode")} />
         </Field>
         <Field label="Note for the driver" className="sm:col-span-6">
           <Input maxLength={240} value={f.notes} onChange={set("notes")} />
@@ -215,6 +222,11 @@ function Addresses() {
                     .filter(Boolean)
                     .join(", ")}
                 </p>
+                {a.approximate ? (
+                  <p className="text-muted-foreground text-xs">
+                    Approximate location, from the ZIP code
+                  </p>
+                ) : null}
               </div>
               <Button variant="quiet" size="sm" onClick={() => setEditing(a)}>
                 Edit

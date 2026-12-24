@@ -19,6 +19,7 @@ import {
 import { AddressInput } from "@opendash/validators";
 
 import { applyInvites, getRoles, leaveRestaurants } from "../lib/access";
+import { locate, relocate, requireCityZip } from "../lib/places";
 import { publicProcedure, roleProcedure } from "../trpc";
 
 export const meRouter = {
@@ -99,6 +100,8 @@ export const meRouter = {
       state: a.state,
       postalCode: a.postalCode,
       notes: a.notes,
+      /** The map position is missing or only the middle of the ZIP code. */
+      approximate: a.approximate || a.lat == null,
     }));
   }),
 
@@ -111,6 +114,7 @@ export const meRouter = {
     )
     .mutation(async ({ ctx, input }) => {
       const { id, ...values } = input;
+      requireCityZip(values.postalCode);
       if (id) {
         const current = await ctx.db.query.address.findFirst({
           where: and(
@@ -119,9 +123,6 @@ export const meRouter = {
           ),
         });
         if (!current) throw new TRPCError({ code: "NOT_FOUND" });
-        const moved =
-          current.line1 !== values.line1 ||
-          current.postalCode !== values.postalCode;
         await ctx.db
           .update(address)
           .set({
@@ -129,14 +130,18 @@ export const meRouter = {
             line2: values.line2 ?? null,
             notes: values.notes ?? null,
             label: values.label ?? null,
-            ...(moved ? { lat: null, lng: null } : {}),
+            ...(await relocate(current, values)),
           })
           .where(eq(address.id, id));
         return { id };
       }
       const [created] = await ctx.db
         .insert(address)
-        .values({ ...values, userId: ctx.session.user.id })
+        .values({
+          ...values,
+          ...(await locate(values)),
+          userId: ctx.session.user.id,
+        })
         .returning();
       return { id: created?.id };
     }),

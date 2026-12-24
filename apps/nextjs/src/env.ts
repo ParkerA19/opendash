@@ -19,6 +19,8 @@ export const env = createEnv({
     POSTGRES_URL: z.url(),
     /** Lets a hosted scheduler call /api/tick. Not needed to run locally. */
     CRON_SECRET: z.string().min(16).optional(),
+    /** The operator's own Nominatim-compatible address lookup, if any. */
+    GEOCODER_URL: z.url().optional(),
   },
 
   /**
@@ -26,7 +28,8 @@ export const env = createEnv({
    * For them to be exposed to the client, prefix them with `NEXT_PUBLIC_`.
    */
   client: {
-    // NEXT_PUBLIC_CLIENTVAR: z.string(),
+    /** Map pictures, with {z}, {x} and {y} where the tile numbers go. */
+    NEXT_PUBLIC_MAP_TILES_URL: z.string().includes("{z}").optional(),
   },
   /**
    * Destructure all variables from `process.env` to make sure they aren't tree-shaken away.
@@ -34,7 +37,7 @@ export const env = createEnv({
   experimental__runtimeEnv: {
     NODE_ENV: process.env.NODE_ENV,
 
-    // NEXT_PUBLIC_CLIENTVAR: process.env.NEXT_PUBLIC_CLIENTVAR,
+    NEXT_PUBLIC_MAP_TILES_URL: process.env.NEXT_PUBLIC_MAP_TILES_URL,
   },
   skipValidation:
     !!process.env.CI || process.env.npm_lifecycle_event === "lint",

@@ -22,6 +22,7 @@ import {
   PROBLEM_KIND_LABEL,
 } from "@opendash/validators";
 
+import type { Spot, TypedAddress } from "~/utils/address";
 import type { RouterOutputs } from "~/utils/api";
 import {
   announce,
@@ -33,6 +34,7 @@ import {
 } from "~/utils/alerts";
 import { queryClient, trpc } from "~/utils/api";
 import { AccountEnd, ProfileCard } from "./account";
+import { AddressQuestion, useAddressCheck } from "./address-check";
 import { Header, Tabs } from "./header";
 import { ProblemChip, problemItems } from "./report-problem";
 import { SoundCard } from "./sound-card";
@@ -816,8 +818,11 @@ function RestaurantPage({ profile }: { profile: Profile }) {
     state: profile.address.state,
     postalCode: profile.address.postalCode,
   });
-  const set = (key: keyof typeof form) => (text: string) =>
+  const find = useAddressCheck();
+  const set = (key: keyof typeof form) => (text: string) => {
+    find.clear();
     setForm((f) => ({ ...f, [key]: text }));
+  };
   const [hours, setHours] = useState<([string, string] | null)[]>(
     profile.hours ?? WEEKDAYS.map(() => ["11:00", "21:00"]),
   );
@@ -839,10 +844,33 @@ function RestaurantPage({ profile }: { profile: Profile }) {
     form.line1.trim().length >= 3 &&
     form.city.trim().length >= 2 &&
     form.state.trim().length >= 2 &&
-    form.postalCode.trim().length >= 3 &&
+    form.postalCode.trim().length >= 5 &&
     prep >= 5 &&
     prep <= 120 &&
     !badHours;
+  const send = (to: TypedAddress, spot?: Spot) =>
+    save.mutate({
+      restaurantId: profile.id,
+      name: form.name.trim(),
+      cuisine: form.cuisine.trim() || undefined,
+      description: form.description.trim() || undefined,
+      phone: form.phone.trim() || undefined,
+      prepMinutes: prep,
+      address: {
+        line1: to.line1,
+        line2: form.line2.trim() || undefined,
+        city: to.city,
+        state: to.state,
+        postalCode: to.postalCode,
+        ...spot,
+      },
+      hours,
+    });
+  // Only a changed address, or one never placed exactly, is looked up.
+  const placed =
+    profile.address.line1 === form.line1 &&
+    profile.address.postalCode === form.postalCode &&
+    !profile.address.approximate;
 
   return (
     <>
@@ -878,6 +906,12 @@ function RestaurantPage({ profile }: { profile: Profile }) {
       </Card>
       <Card className="gap-3">
         <Text className="text-foreground text-lg font-bold">Address</Text>
+        {profile.address.approximate ? (
+          <Muted>
+            Approximate location: we only know your ZIP code area on the map.
+            Save this page to find the exact spot.
+          </Muted>
+        ) : null}
         <Field
           label="Street address"
           value={form.line1}
@@ -960,29 +994,30 @@ function RestaurantPage({ profile }: { profile: Profile }) {
           );
         })}
       </Card>
-      <Button
-        label={badHours ? "Fix the opening times" : "Save restaurant page"}
-        busy={save.isPending}
-        disabled={!ok}
-        onPress={() =>
-          save.mutate({
-            restaurantId: profile.id,
-            name: form.name.trim(),
-            cuisine: form.cuisine.trim() || undefined,
-            description: form.description.trim() || undefined,
-            phone: form.phone.trim() || undefined,
-            prepMinutes: prep,
-            address: {
-              line1: form.line1,
-              line2: form.line2.trim() || undefined,
-              city: form.city,
-              state: form.state,
-              postalCode: form.postalCode,
-            },
-            hours,
-          })
-        }
-      />
+      {find.question ? (
+        <AddressQuestion
+          question={find.question}
+          onUse={(found, spot) => {
+            find.clear();
+            setForm((f) => ({ ...f, ...found }));
+            send(found, spot);
+          }}
+          onKeep={() => {
+            find.clear();
+            send(form);
+          }}
+        />
+      ) : (
+        <Button
+          label={badHours ? "Fix the opening times" : "Save restaurant page"}
+          busy={find.busy || save.isPending}
+          disabled={!ok}
+          onPress={() => {
+            if (placed) send(form);
+            else void find.check(form, (spot) => send(form, spot));
+          }}
+        />
+      )}
     </>
   );
 }

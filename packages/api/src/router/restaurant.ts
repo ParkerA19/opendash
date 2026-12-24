@@ -2,27 +2,60 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { asc, eq } from "@opendash/db";
+import { asc, desc, eq } from "@opendash/db";
 import {
+  address,
   menuCategory,
   menuItem,
   option,
   optionGroup,
+  order,
   restaurant,
 } from "@opendash/db/schema";
 import { deliveryPriceCents, estimateTrip } from "@opendash/validators";
 
+import type { Db } from "../lib/db";
 import { ratesOf } from "../lib/money";
+import { deliveryProblem, locateFor, tripFor } from "../lib/places";
 import { takingOrders } from "../lib/time";
 import { publicProcedure } from "../trpc";
 
+/** Where this person would have food sent: the address checkout starts with. */
+async function usualDropoff(db: Db, userId: string) {
+  const [last, saved] = await Promise.all([
+    db.query.order.findFirst({
+      where: eq(order.customerId, userId),
+      orderBy: desc(order.createdAt),
+    }),
+    db.query.address.findFirst({
+      where: eq(address.userId, userId),
+      orderBy: desc(address.createdAt),
+    }),
+  ]);
+  const at = last
+    ? { line1: last.dropoffLine1, postalCode: last.dropoffPostalCode }
+    : saved;
+  if (!at) return null;
+  return {
+    line1: at.line1,
+    postalCode: at.postalCode,
+    spot: await locateFor(db, userId, {
+      line1: at.line1,
+      postalCode: at.postalCode,
+    }),
+  };
+}
+
 export const restaurantRouter = {
-  /** Every restaurant customers can browse, open ones first. */
+  /** Every restaurant customers can browse, the ones that can deliver first. */
   list: publicProcedure.query(async ({ ctx }) => {
     const rows = await ctx.db.query.restaurant.findMany({
-      with: { coop: true, items: true },
+      with: { coop: true, items: true, address: true },
       orderBy: asc(restaurant.name),
     });
+    const home = ctx.session?.user
+      ? await usualDropoff(ctx.db, ctx.session.user.id)
+      : null;
     return rows
       .map((r) => {
         const rates = ratesOf(r.coop);
@@ -35,6 +68,12 @@ export const restaurantRouter = {
           // Taking orders means switched on and, if hours are set, inside them.
           isOpen: takingOrders(r).open,
           prepMinutes: r.prepMinutes,
+          /** The customer's usual address, when it is too far to deliver to. */
+          tooFarFrom:
+            home &&
+            deliveryProblem(r, home.postalCode, tripFor(r, home.spot).trip)
+              ? home.line1
+              : null,
           /** The price of the shortest delivery. The real one is shown at checkout. */
           deliveryFromCents: deliveryPriceCents(
             { ...estimateTrip(0, rates), assumed: false },
@@ -45,7 +84,11 @@ export const restaurantRouter = {
           dishes: r.items.map((i) => i.name),
         };
       })
-      .sort((a, b) => Number(b.isOpen) - Number(a.isOpen));
+      .sort(
+        (a, b) =>
+          Number(!!a.tooFarFrom) - Number(!!b.tooFarFrom) ||
+          Number(b.isOpen) - Number(a.isOpen),
+      );
   }),
 
   /** One restaurant with its whole menu, ready for a customer to order from. */

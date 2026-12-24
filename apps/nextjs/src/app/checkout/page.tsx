@@ -17,7 +17,15 @@ import {
 
 import { useCart } from "~/components/cart";
 import { Gate, Page } from "~/components/header";
-import { Button, Card, Empty, Field, Input, Notice } from "~/components/ui";
+import {
+  Button,
+  Card,
+  Empty,
+  Field,
+  Input,
+  Notice,
+  ZipInput,
+} from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
 type Tip = (typeof TIP_PERCENTS)[number] | "other";
@@ -70,8 +78,9 @@ function Checkout() {
     tip === "other"
       ? (typedTip?.cents ?? null)
       : tipForPercent(subtotalCents, tip);
+  // Half a ZIP code would only bring back an error while they are typing.
   const addressReady =
-    form.line1.trim().length >= 3 && form.postalCode.trim().length >= 3;
+    form.line1.trim().length >= 3 && form.postalCode.trim().length >= 5;
   const quote = useQuery(
     trpc.order.quote.queryOptions(
       {
@@ -99,6 +108,9 @@ function Checkout() {
     trpc.order.place.mutationOptions({
       onSuccess: (order) => {
         clear();
+        void queryClient.invalidateQueries({
+          queryKey: trpc.restaurant.list.queryKey(),
+        });
         router.push(`/orders/${order.id}`);
       },
       // The button stays busy until this is done, so the next press is at the
@@ -145,6 +157,7 @@ function Checkout() {
         })
       : null;
   const closed = q?.closedMessage ?? null;
+  const undeliverable = addressReady ? (q?.addressMessage ?? null) : null;
   const backCents = q ? q.deliveryFeeCents - q.driverPayCents : 0;
 
   return (
@@ -152,7 +165,8 @@ function Checkout() {
       className="grid gap-8 lg:grid-cols-[1fr_360px]"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!totals || tipCents == null || repricing || closed) return;
+        if (!totals || tipCents == null || repricing || closed || undeliverable)
+          return;
         place.mutate({
           expectedTotalCents: totals.totalCents,
           idempotencyKey: checkoutKey(),
@@ -265,13 +279,7 @@ function Checkout() {
               />
             </Field>
             <Field label="ZIP" className="sm:col-span-2">
-              <Input
-                required
-                minLength={3}
-                autoComplete="postal-code"
-                value={form.postalCode}
-                onChange={set("postalCode")}
-              />
+              <ZipInput value={form.postalCode} onChange={set("postalCode")} />
             </Field>
             <Field
               label="Note for the driver"
@@ -285,6 +293,11 @@ function Checkout() {
               />
             </Field>
           </div>
+          {undeliverable ? (
+            <div className="mt-4">
+              <Notice tone="red">{undeliverable}</Notice>
+            </div>
+          ) : null}
         </Card>
 
         <Card>
@@ -396,7 +409,7 @@ function Checkout() {
               Note for the kitchen: {cart.note}
             </p>
           ) : null}
-          {totals && q ? (
+          {totals && q && !undeliverable ? (
             <>
               <dl className="mt-4 flex flex-col gap-1 border-t pt-3 text-sm">
                 {(
@@ -439,11 +452,13 @@ function Checkout() {
             </>
           ) : (
             <p className="text-muted-foreground mt-4 border-t pt-3 text-sm">
-              {q
-                ? "Enter a tip to see your total."
-                : quote.error
-                  ? "We couldn’t work out the delivery price."
-                  : "Working out the delivery price…"}
+              {undeliverable
+                ? "Change the address to see your total."
+                : q
+                  ? "Enter a tip to see your total."
+                  : quote.error
+                    ? "We couldn’t work out the delivery price."
+                    : "Working out the delivery price…"}
             </p>
           )}
           {quote.error && !q ? (
@@ -470,7 +485,13 @@ function Checkout() {
             <Button
               type="submit"
               size="lg"
-              disabled={place.isPending || !totals || repricing || !!closed}
+              disabled={
+                place.isPending ||
+                !totals ||
+                repricing ||
+                !!closed ||
+                !!undeliverable
+              }
             >
               {place.isPending
                 ? "Placing your order…"
@@ -478,9 +499,11 @@ function Checkout() {
                   ? "Closed right now"
                   : repricing
                     ? "Updating the price…"
-                    : totals
-                      ? `Place order · ${formatCents(totals.totalCents)}`
-                      : "Place order"}
+                    : undeliverable
+                      ? "Can’t deliver to this address"
+                      : totals
+                        ? `Place order · ${formatCents(totals.totalCents)}`
+                        : "Place order"}
             </Button>
           </div>
         </Card>

@@ -4,11 +4,14 @@
  * ledger adds up. Run with `pnpm -F @opendash/api test` after `pnpm db:seed`.
  */
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { test } from "node:test";
 
 import { and, eq, inArray } from "@opendash/db";
 import { db } from "@opendash/db/client";
 import {
+  address,
+  coop,
   courierProfile,
   delivery,
   deliveryOffer,
@@ -26,6 +29,7 @@ import {
   parseTip,
 } from "@opendash/validators";
 
+import { plausible, zipCenter } from "./lib/geocode";
 import { runTick } from "./lib/tick";
 import { nextOpening, openNow, startOfDay } from "./lib/time";
 import { createCaller } from "./root";
@@ -1220,6 +1224,238 @@ void test("a kitchen that cancels after accepting refunds the customer and pays 
     await db.$count(ledgerEntry, eq(ledgerEntry.orderId, placed.id)),
     0,
   );
+});
+
+/** Luna's Kitchen, and an order for one taco to a given address. */
+async function tacoTo(
+  from: typeof customer,
+  to: Partial<typeof dropoff> & { lat?: number; lng?: number },
+) {
+  const menu = await nobody.restaurant.bySlug({ slug: "lunas-kitchen" });
+  const taco = menu.categories
+    .flatMap((c) => c.items)
+    .find((i) => i.name === "Carnitas taco");
+  assert.ok(taco);
+  const full = { ...dropoff, line2: undefined, ...to };
+  const quote = () =>
+    from.order.quote({ restaurantId: menu.id, dropoff: full });
+  const place = () =>
+    from.order.place({
+      ...anyTotal(),
+      restaurantId: menu.id,
+      lines: [{ menuItemId: taco.id, quantity: 1, optionIds: [] }],
+      dropoff: full,
+      tipCents: 0,
+      name: "Pat Test",
+      phone: "555-0199",
+    });
+  return { menu, quote, place };
+}
+
+void test("an address too far away is refused before and at checkout", async () => {
+  const pat = await newPerson("Pat Test");
+  // The north Bronx is a long way from Luna's Kitchen in Williamsburg.
+  const far = await tacoTo(pat.api, {
+    line1: "1 Far St",
+    city: "Bronx",
+    postalCode: "10471",
+  });
+  const q = await far.quote();
+  assert.ok(q.trip.miles > 5);
+  assert.equal(
+    q.addressMessage,
+    `Luna's Kitchen delivers up to 5 miles. This address is about ${q.trip.miles} miles away.`,
+  );
+  await assert.rejects(far.place(), /delivers up to 5 miles/);
+
+  // The restaurant list says so too, once it knows where they live.
+  assert.equal(
+    (await pat.api.restaurant.list()).every((r) => r.tooFarFrom === null),
+    true,
+  );
+  await pat.api.me.saveAddress({
+    line1: "1 Far St",
+    city: "Bronx",
+    state: "NY",
+    postalCode: "10471",
+  });
+  const luna = (await pat.api.restaurant.list()).find(
+    (r) => r.id === far.menu.id,
+  );
+  assert.equal(luna?.tooFarFrom, "1 Far St");
+
+  // The limit is the operator's to set.
+  const { coop: settings } = await admin.admin.setup();
+  assert.equal(settings.maxDeliveryMiles, 5);
+  await db
+    .update(coop)
+    .set({ maxDeliveryMiles: 30 })
+    .where(eq(coop.id, settings.id));
+  try {
+    assert.equal((await far.quote()).addressMessage, null);
+  } finally {
+    await db
+      .update(coop)
+      .set({ maxDeliveryMiles: 5 })
+      .where(eq(coop.id, settings.id));
+  }
+});
+
+void test("a new address is placed by its ZIP code until it is looked up", async () => {
+  const pat = await newPerson("Pat Test");
+  const near = await tacoTo(pat.api, {
+    line1: "1 New St",
+    postalCode: "11222",
+  });
+  const rough = await near.quote();
+  assert.equal(rough.addressMessage, null);
+  assert.equal(rough.trip.assumed, true);
+  const farther = await tacoTo(pat.api, {
+    line1: "1 New St",
+    postalCode: "11215",
+  });
+  // Park Slope is farther than Greenpoint, not the same flat guess.
+  assert.ok((await farther.quote()).trip.miles > rough.trip.miles);
+
+  // The order and the saved address both say the position is approximate.
+  const { id } = await near.place();
+  const o = await db.query.order.findFirst({ where: eq(order.id, id) });
+  assert.equal(o?.dropoffApproximate, true);
+  assert.equal(o.dropoffLat, zipCenter("11222")?.lat);
+  assert.equal(o.tripMiles, rough.trip.miles);
+  assert.equal((await pat.api.me.addresses())[0]?.approximate, true);
+  await pat.api.order.cancel({ id });
+
+  // A position from the phone makes it exact, and is kept for next time.
+  const at = { lat: 40.7305, lng: -73.9575 };
+  const [saved] = await pat.api.me.addresses();
+  assert.ok(saved);
+  await pat.api.me.saveAddress({
+    id: saved.id,
+    line1: "1 New St",
+    city: "Brooklyn",
+    state: "NY",
+    postalCode: "11222",
+    ...at,
+  });
+  assert.equal((await near.quote()).trip.assumed, false);
+  assert.equal((await pat.api.me.addresses())[0]?.approximate, false);
+
+  // One that can't belong to the ZIP code is not believed.
+  assert.equal(plausible(at, "11222"), true);
+  const lying = await tacoTo(pat.api, {
+    line1: "2 New St",
+    postalCode: "11215",
+    ...at,
+  });
+  assert.equal((await lying.quote()).trip.assumed, true);
+  await assert.rejects(
+    pat.api.me.saveAddress({ ...dropoff, lat: Infinity, lng: 0 }),
+  );
+});
+
+void test("addresses outside New York City are refused", async () => {
+  const pat = await newPerson("Pat Test");
+  // Jersey City, Yonkers, and Great Neck just over the Queens line.
+  for (const postalCode of ["07302", "10701", "11021"]) {
+    const out = await tacoTo(pat.api, { line1: "1 Out St", postalCode });
+    const message = "OpenDash only delivers in New York City for now.";
+    assert.equal((await out.quote()).addressMessage, message);
+    await assert.rejects(out.place(), { message });
+    await assert.rejects(pat.api.me.saveAddress({ ...dropoff, postalCode }), {
+      message,
+    });
+  }
+  await assert.rejects(
+    pat.api.me.saveAddress({ ...dropoff, postalCode: "1121" }),
+    /5 numbers/,
+  );
+  for (const zip of ["10001", "10314", "10451", "11004", "11101", "11697"]) {
+    const center = zipCenter(zip);
+    assert.ok(center && plausible(center, zip), zip);
+  }
+});
+
+void test("a restaurant is found again when its address changes", async () => {
+  const added = await admin.admin.addRestaurant({
+    name: "Map Test Cafe",
+    address: {
+      line1: "1 Test St",
+      city: "Brooklyn",
+      state: "NY",
+      postalCode: "11211",
+    },
+    staffEmail: "luna@opendash.test",
+  });
+  const read = async () => {
+    const r = await db.query.restaurant.findFirst({
+      where: eq(restaurant.id, added.id),
+      with: { address: true },
+    });
+    assert.ok(r);
+    return r.address;
+  };
+  let at = await read();
+  assert.deepEqual([at.lat, at.lng], Object.values(zipCenter("11211") ?? {}));
+  assert.equal(at.approximate, true);
+
+  // Signing in accepts the invite.
+  await staff.me.get();
+  const save = (next: { line1: string; postalCode: string; lat?: number }) =>
+    staff.kitchen.updateProfile({
+      restaurantId: added.id,
+      name: "Map Test Cafe",
+      prepMinutes: 20,
+      hours: null,
+      address: {
+        city: "Brooklyn",
+        state: "NY",
+        ...next,
+        ...(next.lat ? { lng: -73.9505 } : {}),
+      },
+    });
+  await save({ line1: "2 Test St", postalCode: "11222" });
+  at = await read();
+  assert.deepEqual([at.lat, at.lng], Object.values(zipCenter("11222") ?? {}));
+
+  // The phone looks it up, and saving something else later keeps that.
+  await save({ line1: "2 Test St", postalCode: "11222", lat: 40.724 });
+  await save({ line1: "2 Test St", postalCode: "11222" });
+  at = await read();
+  assert.deepEqual([at.lat, at.lng, at.approximate], [40.724, -73.9505, false]);
+
+  await db.delete(restaurant).where(eq(restaurant.id, added.id));
+  await db.delete(address).where(eq(address.id, at.id));
+});
+
+void test("the operator's own geocoder is used when it is set", async () => {
+  const pat = await newPerson("Pat Test");
+  const asked: string[] = [];
+  const server = createServer((req, res) => {
+    asked.push(req.url ?? "");
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify([{ lat: "40.7301", lon: "-73.9540" }]));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const bound = server.address();
+  assert.ok(bound && typeof bound === "object");
+  const before = process.env.GEOCODER_URL;
+  process.env.GEOCODER_URL = `http://127.0.0.1:${bound.port}/`;
+  try {
+    const { quote } = await tacoTo(pat.api, {
+      line1: "3 Geocoder St",
+      postalCode: "11222",
+    });
+    assert.equal((await quote()).trip.assumed, false);
+    await quote();
+    // The same address is only looked up once.
+    assert.equal(asked.length, 1);
+    assert.match(asked[0] ?? "", /^\/search\?format=jsonv2&street=3\+Geocoder/);
+  } finally {
+    if (before === undefined) delete process.env.GEOCODER_URL;
+    else process.env.GEOCODER_URL = before;
+    server.close();
+  }
 });
 
 void test("typed tips and errors read as plain sentences", () => {

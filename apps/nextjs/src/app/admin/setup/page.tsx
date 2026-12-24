@@ -26,6 +26,7 @@ import {
   Modal,
   Notice,
   Switch,
+  ZipInput,
 } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
@@ -47,6 +48,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
     minHourly: dollars(coop.minHourlyCents),
     driveAllowanceMinutes: String(coop.driveAllowanceMinutes),
     minutesPerMile: String(coop.minutesPerMile),
+    maxDeliveryMiles: String(coop.maxDeliveryMiles),
     servicePercent: String(coop.serviceFeeBps / 100),
     offerSeconds: String(coop.offerSeconds),
     openToAllMinutes: String(coop.openToAllSeconds / 60),
@@ -121,6 +123,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
           driveAllowanceMinutes: rates.driveAllowanceMinutes,
           ...fees,
           minutesPerMile: rates.minutesPerMile,
+          maxDeliveryMiles: Number(f.maxDeliveryMiles) || 0,
           offerSeconds: whole(f.offerSeconds),
           openToAllSeconds: Math.round(Number(f.openToAllMinutes) * 60) || 0,
           noDriverNoticeSeconds:
@@ -204,6 +207,17 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
           <strong>{formatCents(pay + 300)}</strong>, the card company about{" "}
           <strong>{formatCents(card)}</strong>, and the operator{" "}
           <strong>{formatCents(operator)}</strong>.
+        </div>
+      </Card>
+
+      <Card>
+        <h2 className="text-lg font-bold">Delivery area</h2>
+        <div className="mt-4 grid gap-4 sm:grid-cols-3">
+          {money(
+            "Farthest delivery, in miles",
+            "maxDeliveryMiles",
+            "From the restaurant to the customer, by road. Orders to addresses farther away are refused.",
+          )}
         </div>
       </Card>
 
@@ -344,12 +358,7 @@ function AddRestaurant({ onClose }: { onClose: () => void }) {
           />
         </Field>
         <Field label="ZIP" className="sm:col-span-2">
-          <Input
-            required
-            minLength={3}
-            value={f.postalCode}
-            onChange={set("postalCode")}
-          />
+          <ZipInput value={f.postalCode} onChange={set("postalCode")} />
         </Field>
         <Field
           label="Owner or manager’s email"

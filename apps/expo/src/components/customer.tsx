@@ -24,13 +24,17 @@ import {
   TIP_PERCENTS,
   tipForPercent,
   VEHICLE_LABEL,
+  zipProblem,
 } from "@opendash/validators";
 
+import type { Spot, TypedAddress } from "~/utils/address";
 import type { RouterOutputs } from "~/utils/api";
+import { useLookup } from "~/utils/address";
 import { announce, buzz, useNewIds } from "~/utils/alerts";
 import { queryClient, trpc } from "~/utils/api";
 import { useCart } from "~/utils/cart";
 import { AccountEnd, ProfileCard } from "./account";
+import { AddressQuestion, useAddressCheck } from "./address-check";
 import { ChatScreen } from "./chat";
 import { Header, Tabs } from "./header";
 import { place, routeSummary, TripMap, useRoute } from "./map";
@@ -192,11 +196,17 @@ function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
         <Pressable
           key={r.id}
           accessibilityRole="button"
-          accessibilityLabel={r.name}
+          accessibilityLabel={
+            r.tooFarFrom
+              ? `${r.name}. Too far, doesn’t deliver to ${r.tooFarFrom}`
+              : r.name
+          }
           onPress={() => onOpen(r.slug)}
           className="active:opacity-70"
         >
-          <Card className={r.isOpen ? "gap-2" : "gap-2 opacity-60"}>
+          <Card
+            className={r.isOpen && !r.tooFarFrom ? "gap-2" : "gap-2 opacity-60"}
+          >
             <View className="flex-row items-start justify-between gap-3">
               <View className="flex-1 gap-0.5">
                 <Text className="text-foreground text-lg font-bold">
@@ -204,12 +214,17 @@ function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
                 </Text>
                 <Muted>{r.cuisine}</Muted>
               </View>
-              {r.isOpen ? null : <Chip>Closed</Chip>}
+              {r.tooFarFrom ? (
+                <Chip tone="amber">Too far</Chip>
+              ) : r.isOpen ? null : (
+                <Chip>Closed</Chip>
+              )}
             </View>
             {r.description ? <Body>{r.description}</Body> : null}
             <Muted>
-              About {r.prepMinutes + 15} min · Delivery from{" "}
-              {formatCents(r.deliveryFromCents)}
+              {r.tooFarFrom
+                ? `Doesn’t deliver to ${r.tooFarFrom}`
+                : `About ${r.prepMinutes + 15} min · Delivery from ${formatCents(r.deliveryFromCents)}`}
             </Muted>
           </Card>
         </Pressable>
@@ -652,14 +667,37 @@ function Checkout({
       ? (typedTip?.cents ?? null)
       : tipForPercent(subtotalCents, tip);
 
+  // Half a ZIP code would only bring back an error while they are typing.
   const addressReady =
-    form.line1.trim().length >= 3 && form.postalCode.trim().length >= 3;
+    form.line1.trim().length >= 3 && form.postalCode.trim().length >= 5;
+  const usingSaved = (a: SavedAddress) =>
+    a.line1 === form.line1 && a.postalCode === form.postalCode;
+  // The phone looks up any address the server can't already place exactly.
+  const lookup = useLookup(
+    addressReady &&
+      !zipProblem(form.postalCode) &&
+      form.city.trim().length >= 2 &&
+      form.state.trim().length >= 2 &&
+      !saved.isLoading &&
+      !saved.data?.some((a) => usingSaved(a) && !a.approximate)
+      ? form
+      : null,
+  );
+  const spot = lookup.result?.kind === "found" ? lookup.result.spot : null;
+  const question =
+    lookup.result?.kind === "different" || lookup.result?.kind === "missing"
+      ? lookup.result
+      : null;
   const quote = useQuery(
     trpc.order.quote.queryOptions(
       {
         restaurantId: cart?.restaurantId ?? "",
         dropoff: addressReady
-          ? { line1: form.line1.trim(), postalCode: form.postalCode.trim() }
+          ? {
+              line1: form.line1.trim(),
+              postalCode: form.postalCode.trim(),
+              ...spot,
+            }
           : undefined,
       },
       {
@@ -682,6 +720,9 @@ function Checkout({
           queryKey: trpc.order.pathKey(),
         });
         void queryClient.invalidateQueries({ queryKey: trpc.me.pathKey() });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.restaurant.list.queryKey(),
+        });
         onPlaced(order.id);
       },
       // The button stays busy until this is done, so the next press is at the
@@ -726,13 +767,14 @@ function Checkout({
         })
       : null;
   const closed = q?.closedMessage ?? null;
+  const undeliverable = addressReady ? (q?.addressMessage ?? null) : null;
   const backCents = q ? q.deliveryFeeCents - q.driverPayCents : 0;
   const missing =
     form.line1.trim().length < 3
       ? "Add a street address"
       : form.city.trim().length < 2 ||
           form.state.trim().length < 2 ||
-          form.postalCode.trim().length < 3
+          form.postalCode.trim().length < 5
         ? "Add a city, state and ZIP"
         : form.name.trim().length < 1
           ? "Add your name"
@@ -740,9 +782,13 @@ function Checkout({
             ? "Add a phone number"
             : tipCents == null
               ? "Enter a tip"
-              : null;
-  const usingSaved = (a: SavedAddress) =>
-    a.line1 === form.line1 && a.postalCode === form.postalCode;
+              : undeliverable
+                ? "Can’t deliver to this address"
+                : question
+                  ? "Check the address first"
+                  : lookup.looking
+                    ? "Finding the address…"
+                    : null;
 
   return (
     <KeyboardAvoidingView
@@ -825,6 +871,20 @@ function Checkout({
             onChangeText={set("notes")}
             maxLength={240}
           />
+          {question ? (
+            <AddressQuestion
+              question={question}
+              onUse={(address, found) => {
+                lookup.answer(address, { kind: "found", spot: found });
+                setForm((f) => ({ ...f, ...address }));
+              }}
+              onKeep={() => lookup.answer(form, { kind: "unavailable" })}
+            />
+          ) : undeliverable ? (
+            <View accessible accessibilityRole="alert">
+              <Notice>{undeliverable}</Notice>
+            </View>
+          ) : null}
         </Card>
 
         <Card className="gap-3">
@@ -902,7 +962,7 @@ function Checkout({
           </Notice>
         </Card>
 
-        {totals && q ? (
+        {undeliverable ? null : totals && q ? (
           <Card className="gap-1.5">
             <Row label="Food" value={formatCents(totals.subtotalCents)} />
             <Row
@@ -992,6 +1052,7 @@ function Checkout({
                 state: form.state,
                 postalCode: form.postalCode,
                 notes: form.notes || undefined,
+                ...spot,
               },
               tipCents,
               name: form.name,
@@ -1050,6 +1111,12 @@ function DriverMap({
             ? `${name} is about ${routeSummary(route)} from ${pickedUp ? "you" : "the restaurant"}.`
             : `${name} is ${pickedUp ? "on the way to you" : "heading to the restaurant"}.`}
       </Muted>
+      {d.dropoffApproximate || (d.pickupApproximate && !pickedUp) ? (
+        <Muted>
+          Approximate location. A pin shows the middle of the ZIP code, not the
+          exact address.
+        </Muted>
+      ) : null}
     </View>
   );
 }
@@ -1639,10 +1706,17 @@ function AddressSheet({
         }
       : EMPTY_ADDRESS,
   );
-  const set = (key: keyof typeof form) => (text: string) =>
+  const find = useAddressCheck();
+  const set = (key: keyof typeof form) => (text: string) => {
+    find.clear();
     setForm((f) => ({ ...f, [key]: text }));
+  };
   const done = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.me.pathKey() });
+    // Which restaurants are close enough may have changed.
+    void queryClient.invalidateQueries({
+      queryKey: trpc.restaurant.list.queryKey(),
+    });
     onClose();
   };
   const save = useMutation(
@@ -1655,7 +1729,24 @@ function AddressSheet({
     form.line1.trim().length >= 3 &&
     form.city.trim().length >= 2 &&
     form.state.trim().length >= 2 &&
-    form.postalCode.trim().length >= 3;
+    form.postalCode.trim().length >= 5;
+  const send = (to: TypedAddress, spot?: Spot) =>
+    save.mutate({
+      id: address?.id,
+      label: form.label.trim() || undefined,
+      line1: to.line1,
+      line2: form.line2.trim() || undefined,
+      city: to.city,
+      state: to.state,
+      postalCode: to.postalCode,
+      notes: form.notes.trim() || undefined,
+      ...spot,
+    });
+  // Only a new or changed address, or one never placed exactly, is looked up.
+  const placed =
+    address?.line1 === form.line1 &&
+    address.postalCode === form.postalCode &&
+    !address.approximate;
   return (
     <Sheet onClose={onClose}>
       <ScrollView
@@ -1718,23 +1809,30 @@ function AddressSheet({
             {errorText(save.error)}
           </Text>
         ) : null}
-        <Button
-          label="Save address"
-          busy={save.isPending}
-          disabled={!ok}
-          onPress={() =>
-            save.mutate({
-              id: address?.id,
-              label: form.label.trim() || undefined,
-              line1: form.line1,
-              line2: form.line2.trim() || undefined,
-              city: form.city,
-              state: form.state,
-              postalCode: form.postalCode,
-              notes: form.notes.trim() || undefined,
-            })
-          }
-        />
+        {find.question ? (
+          <AddressQuestion
+            question={find.question}
+            onUse={(found, spot) => {
+              find.clear();
+              setForm((f) => ({ ...f, ...found }));
+              send(found, spot);
+            }}
+            onKeep={() => {
+              find.clear();
+              send(form);
+            }}
+          />
+        ) : (
+          <Button
+            label="Save address"
+            busy={find.busy || save.isPending}
+            disabled={!ok}
+            onPress={() => {
+              if (placed) send(form);
+              else void find.check(form, (spot) => send(form, spot));
+            }}
+          />
+        )}
         {address ? (
           <Button
             label="Remove this address"
@@ -1780,6 +1878,9 @@ function Account({ me }: { me: Me }) {
                 {a.line1}
                 {a.line2 ? `, ${a.line2}` : ""}, {a.city}
               </Muted>
+              {a.approximate ? (
+                <Muted>Approximate location, from the ZIP code</Muted>
+              ) : null}
             </View>
             <Text className="text-primary text-base font-semibold">Edit</Text>
           </Pressable>

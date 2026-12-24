@@ -17,6 +17,7 @@ import {
 import { AdminTabs } from "~/components/admin-tabs";
 import { useTabTitle } from "~/components/alerts";
 import { Gate, Page } from "~/components/header";
+import { TripMap } from "~/components/trip-map";
 import {
   Button,
   buttonClass,
@@ -66,6 +67,12 @@ function Manage({ order, onClose }: { order: Row; onClose: () => void }) {
   const pickedUp = order.status === "picked_up";
   const driver = order.delivery?.courierName ?? "The driver";
   const error = assign.error ?? cancel.error ?? delivered.error ?? fail.error;
+  const stops = [
+    { ...order.pickup, letter: "R" },
+    { ...order.dropoff, letter: "H" },
+  ].flatMap(({ lat, lng, letter }) =>
+    lat != null && lng != null ? [{ lat, lng, letter }] : [],
+  );
 
   return (
     <Modal title={`Order #${order.number}`} onClose={onClose}>
@@ -75,6 +82,13 @@ function Manage({ order, onClose }: { order: Row; onClose: () => void }) {
           {formatCents(order.totalCents)}
         </p>
         {error ? <Notice tone="red">{errorText(error)}</Notice> : null}
+        {stops.length === 2 ? (
+          <TripMap
+            stops={stops}
+            label={`Map with ${order.restaurantName}, marked R, and ${order.customerName}’s address, marked H.`}
+            approximate={order.pickup.approximate || order.dropoff.approximate}
+          />
+        ) : null}
 
         {canAssign && order.delivery ? (
           <form

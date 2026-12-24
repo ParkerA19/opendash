@@ -27,6 +27,7 @@ import {
 } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
+import { announce, buzz, useNewIds } from "~/utils/alerts";
 import { queryClient, trpc } from "~/utils/api";
 import { useCart } from "~/utils/cart";
 import { AccountEnd, ProfileCard } from "./account";
@@ -1070,7 +1071,9 @@ function orderHeadline(o: {
   arrived?: boolean;
   leftAtDoor?: boolean;
   atDoor?: boolean;
+  noDriverNotice?: boolean;
 }) {
+  if (o.noDriverNotice) return "Still looking for a driver";
   switch (o.status) {
     case "failed":
       return "We couldn’t deliver this order";
@@ -1527,6 +1530,10 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
   );
 }
 
+function newMessages(count: number) {
+  return `${count} new ${count === 1 ? "message" : "messages"}`;
+}
+
 function OrderList({ onOpen }: { onOpen: (id: string) => void }) {
   const q = useQuery({
     ...trpc.order.mine.queryOptions(),
@@ -1549,7 +1556,7 @@ function OrderList({ onOpen }: { onOpen: (id: string) => void }) {
         <Pressable
           key={o.id}
           accessibilityRole="button"
-          accessibilityLabel={`Order ${o.number} from ${o.restaurantName}`}
+          accessibilityLabel={`Order ${o.number} from ${o.restaurantName}. ${orderHeadline(o)}.${o.unreadIds.length > 0 ? ` ${newMessages(o.unreadIds.length)}.` : ""}`}
           onPress={() => onOpen(o.id)}
           className="active:opacity-70"
         >
@@ -1588,6 +1595,11 @@ function OrderList({ onOpen }: { onOpen: (id: string) => void }) {
                             : "Being prepared"}
               </Chip>
             </View>
+            {o.unreadIds.length > 0 ? (
+              <Text className="text-primary text-base font-semibold">
+                {`${newMessages(o.unreadIds.length)} from ${o.courierFirstName ?? "your driver"}`}
+              </Text>
+            ) : null}
           </Card>
         </Pressable>
       ))}
@@ -1831,16 +1843,15 @@ function OrderScreen({
         eyebrow={o ? `Order #${o.number} · ${o.restaurant.name}` : " "}
         title={
           o
-            ? o.waitingForDriver && o.noDriverNotice
-              ? "Still looking for a driver"
-              : orderHeadline({
-                  status: o.status,
-                  restaurantName: o.restaurant.name,
-                  courierFirstName: o.delivery?.courierFirstName,
-                  arrived: !!o.delivery?.arrivedAt,
-                  leftAtDoor: o.delivery?.leftAtDoor,
-                  atDoor: !!o.delivery?.doorWait,
-                })
+            ? orderHeadline({
+                status: o.status,
+                restaurantName: o.restaurant.name,
+                courierFirstName: o.delivery?.courierFirstName,
+                arrived: !!o.delivery?.arrivedAt,
+                leftAtDoor: o.delivery?.leftAtDoor,
+                atDoor: !!o.delivery?.doorWait,
+                noDriverNotice: o.noDriverNotice,
+              })
             : "Your order"
         }
       />
@@ -1859,6 +1870,36 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
       { enabled: view.name === "restaurant" },
     ),
   );
+
+  // Order news reaches the customer on every screen, not just the order's own.
+  const orders = useQuery({
+    ...trpc.order.mine.queryOptions(),
+    refetchInterval: (query) =>
+      query.state.data?.some((o) => !FINISHED.includes(o.status))
+        ? 5000
+        : false,
+  }).data;
+  const newsId = (o: NonNullable<typeof orders>[number]) =>
+    `${o.id} ${orderHeadline(o)}`;
+  useNewIds(orders?.map(newsId), (fresh) => {
+    // They just sent a "placed" order themselves, so that one is no news.
+    const changed = orders?.filter(
+      (o) => o.status !== "placed" && fresh.includes(newsId(o)),
+    );
+    if (!changed?.length) return;
+    buzz("gentle");
+    changed.forEach((o) => announce(`Order ${o.number}. ${orderHeadline(o)}`));
+  });
+  const unread = orders?.flatMap((o) => o.unreadIds);
+  useNewIds(unread, (fresh) => {
+    const from = orders?.find((o) =>
+      fresh.some((m) => o.unreadIds.includes(m)),
+    );
+    // They are already reading it.
+    if (!from || (view.name === "chat" && view.id === from.id)) return;
+    buzz("gentle");
+    announce(`New message from ${from.courierFirstName ?? "your driver"}.`);
+  });
 
   if (view.name === "restaurant") {
     return (
@@ -1936,7 +1977,13 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
       <ChatScreen
         orderId={view.id}
         backLabel="Order"
-        onBack={() => setView({ name: "order", id: view.id })}
+        onBack={() => {
+          // Opening the chat marked it as read, so clear the badge too.
+          void queryClient.invalidateQueries({
+            queryKey: trpc.order.pathKey(),
+          });
+          setView({ name: "order", id: view.id });
+        }}
       />
     );
   }
@@ -1972,7 +2019,16 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
           />
         </View>
       ) : null}
-      <Tabs tabs={CUSTOMER_TABS} value={tab} onChange={setTab} />
+      <Tabs
+        tabs={CUSTOMER_TABS}
+        value={tab}
+        badge={{
+          tab: "orders",
+          count: unread?.length ?? 0,
+          says: newMessages(unread?.length ?? 0),
+        }}
+        onChange={setTab}
+      />
     </Screen>
   );
 }

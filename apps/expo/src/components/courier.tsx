@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
+  Keyboard,
   Linking,
   RefreshControl,
   ScrollView,
@@ -19,12 +20,21 @@ import {
 } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
+import {
+  announce,
+  buzz,
+  playSound,
+  stopSound,
+  useNewIds,
+  useRepeat,
+} from "~/utils/alerts";
 import { queryClient, trpc } from "~/utils/api";
 import { useDriverTracking, useMyPosition } from "~/utils/tracking";
 import { AccountEnd, ProfileCard } from "./account";
 import { ChatScreen } from "./chat";
 import { Header, Tabs } from "./header";
 import { place, routeSummary, TripMap, useRoute } from "./map";
+import { SoundCard } from "./sound-card";
 import {
   Body,
   Button,
@@ -46,6 +56,7 @@ import {
   SheetTitle,
   Spinner,
   timeOf,
+  Title,
   useNow,
 } from "./ui";
 
@@ -129,8 +140,26 @@ function JobFacts({ job }: { job: Job }) {
   );
 }
 
-/** One delivery offered to this driver alone, with a countdown. */
-function OfferCard({ offer }: { offer: Offer }) {
+/** An amount as it is said out loud: "$4", not "$4.00". */
+function spoken(cents: number) {
+  return formatCents(cents).replace(/\.00$/, "");
+}
+
+/**
+ * One delivery offered to this driver alone, with a countdown. It takes over
+ * the whole screen from any tab, with the buttons always in reach, so it can
+ * be read and answered at a glance.
+ */
+function OfferScreen({
+  offer,
+  loud,
+  onExpired,
+}: {
+  offer: Offer;
+  /** False when the offer was already there when the app opened. */
+  loud: boolean;
+  onExpired: () => void;
+}) {
   const respond = useMutation(
     trpc.courier.respondToOffer.mutationOptions(mutationDefaults),
   );
@@ -142,61 +171,82 @@ function OfferCard({ offer }: { offer: Offer }) {
   const total = offer.expiresAt.getTime() - offer.offeredAt.getTime();
   const left = Math.max(0, offer.expiresAt.getTime() - now);
   const seconds = Math.ceil(left / 1000);
+  const answering = respond.isPending || respond.isSuccess;
+
+  useRepeat(loud && left > 0 && !answering, 3000, () => {
+    buzz("strong");
+    void playSound("offer", "driver");
+  });
+  // Said twice on the way down, not on every tick.
+  const warning = seconds > 10 ? null : seconds > 5 ? 10 : seconds > 0 ? 5 : 0;
   useEffect(() => {
-    if (left === 0) void refreshCourier();
-  }, [left]);
+    if (warning && !answering) announce(`${warning} seconds left.`);
+  }, [warning, answering]);
+
+  const over = left === 0 && !answering;
+  const expired = useRef(onExpired);
+  useEffect(() => {
+    expired.current = onExpired;
+  });
+  useEffect(() => {
+    if (over) expired.current();
+  }, [over]);
+
+  const answer = (accept: boolean) => {
+    stopSound("offer");
+    respond.mutate({ offerId: offer.offerId, accept });
+  };
 
   return (
-    <View
-      style={{
-        borderWidth: 2,
-        borderColor: colors.green,
-        borderRadius: 20,
-        padding: 16,
-        gap: 14,
-      }}
-    >
-      <View className="flex-row items-center justify-between">
-        <Chip tone="green">Offered to you</Chip>
-        <Text
-          accessibilityLabel={`${seconds} seconds left`}
-          className="text-foreground text-base font-bold"
-        >
-          {seconds}s
-        </Text>
-      </View>
-      <View
-        style={{
-          height: 6,
-          borderRadius: 3,
-          backgroundColor: colors.line,
-          overflow: "hidden",
-        }}
+    <View style={{ flex: 1 }}>
+      <ScrollView
+        contentContainerStyle={{ gap: 20, padding: 20, paddingTop: 16 }}
       >
+        <View className="flex-row items-end justify-between gap-3">
+          <Title>New offer</Title>
+          <Text
+            accessibilityLabel={`${seconds} seconds left to answer`}
+            className="text-foreground text-3xl font-bold"
+          >
+            {seconds}s
+          </Text>
+        </View>
         <View
           style={{
-            height: 6,
-            width: `${total > 0 ? (left / total) * 100 : 0}%`,
-            backgroundColor: colors.green,
+            height: 10,
+            borderRadius: 5,
+            backgroundColor: colors.line,
+            overflow: "hidden",
           }}
+        >
+          <View
+            style={{
+              height: 10,
+              width: `${total > 0 ? Math.min(100, (left / total) * 100) : 0}%`,
+              backgroundColor: colors.green,
+            }}
+          />
+        </View>
+        <JobFacts job={offer} />
+      </ScrollView>
+      <View className="border-border gap-3 border-t px-5 pt-4 pb-2">
+        <Button
+          label="Accept"
+          className="h-16"
+          busy={respond.isPending && respond.variables.accept}
+          disabled={answering || left === 0}
+          onPress={() => answer(true)}
         />
+        <Button
+          label="Decline"
+          variant="ghost"
+          disabled={answering}
+          onPress={() => answer(false)}
+        />
+        <Muted className="text-center">
+          Declining never counts against you.
+        </Muted>
       </View>
-      <JobFacts job={offer} />
-      <Button
-        label="Accept"
-        busy={respond.isPending && respond.variables.accept}
-        disabled={respond.isPending || left === 0}
-        onPress={() => respond.mutate({ offerId: offer.offerId, accept: true })}
-      />
-      <Button
-        label="Decline"
-        variant="ghost"
-        disabled={respond.isPending}
-        onPress={() =>
-          respond.mutate({ offerId: offer.offerId, accept: false })
-        }
-      />
-      <Muted className="text-center">Declining never counts against you.</Muted>
     </View>
   );
 }
@@ -297,8 +347,6 @@ function Deliveries({ home }: { home: Home }) {
         />
       </Card>
 
-      {home.offer ? <OfferCard offer={home.offer} /> : null}
-
       <View className="bg-accent flex-row rounded-2xl p-4">
         <View className="flex-1">
           <Muted>Earned today</Muted>
@@ -321,15 +369,13 @@ function Deliveries({ home }: { home: Home }) {
           </Muted>
         </Card>
       ) : home.open.length === 0 ? (
-        home.offer ? null : (
-          <Card className="items-center border-dashed py-8">
-            <Body className="font-semibold">Waiting for an offer</Body>
-            <Muted className="mt-1 text-center">
-              The closest driver is asked first. An offer appears here with a
-              timer when it is your turn.
-            </Muted>
-          </Card>
-        )
+        <Card className="items-center border-dashed py-8">
+          <Body className="font-semibold">Waiting for an offer</Body>
+          <Muted className="mt-1 text-center">
+            The closest driver is asked first. When it is your turn, the offer
+            fills the screen with a timer.
+          </Muted>
+        </Card>
       ) : (
         <>
           <View className="mt-2 gap-0.5">
@@ -1052,6 +1098,7 @@ function Account({ me }: { me: Me }) {
       keyboardShouldPersistTaps="handled"
     >
       <ProfileCard me={me} />
+      <SoundCard owner="driver" />
       {p ? <DrivingCard profile={p} /> : null}
       {p ? (
         <Card className="gap-1.5">
@@ -1083,13 +1130,6 @@ function Account({ me }: { me: Me }) {
         <Muted className="text-base">
           Test payments are on, so no money moves yet. Adding a bank account for
           weekly payouts arrives with real payments.
-        </Muted>
-      </Card>
-      <Card className="gap-2">
-        <Text className="text-foreground text-lg font-bold">Notifications</Text>
-        <Muted className="text-base">
-          Offers show while the app is open. Phone notifications are not
-          switched on yet.
         </Muted>
       </Card>
       <AccountEnd />
@@ -1129,6 +1169,53 @@ export function CourierApp({ me }: { me: Me }) {
         : "off",
   );
 
+  // An offer covers whatever tab the driver is on until it is answered or
+  // its time is up.
+  const [loudOffer, setLoudOffer] = useState<string | null>(null);
+  const [expiredOffer, setExpiredOffer] = useState<string | null>(null);
+  const [missed, setMissed] = useState(false);
+  const pending = home.data?.offer ?? null;
+  const offer =
+    !job && pending && pending.offerId !== expiredOffer ? pending : null;
+  useNewIds(home.data ? (offer ? [offer.offerId] : []) : undefined, () => {
+    if (!offer) return;
+    setLoudOffer(offer.offerId);
+    setMissed(false);
+    Keyboard.dismiss();
+    announce(
+      `New offer. ${spoken(offer.payCents)} including ${offer.tipCents > 0 ? `${spoken(offer.tipCents)} tip` : "no tip"}.${offer.miles ? ` ${offer.miles} miles.` : ""}`,
+    );
+  });
+
+  useNewIds(
+    job ? job.unreadIds : active.isSuccess ? [] : undefined,
+    () => {
+      // They are already reading it.
+      if (!job || chatting) return;
+      buzz("light");
+      void playSound("update", "driver");
+      announce(`New message from ${job.dropoff.name.split(" ")[0]}.`);
+    },
+    job?.id,
+  );
+  // Scoped to the delivery, so taking food that is already waiting is quiet.
+  useNewIds(
+    active.isSuccess
+      ? job?.status === "claimed" && job.orderStatus === "ready"
+        ? ["ready"]
+        : []
+      : undefined,
+    () => {
+      if (!job) return;
+      buzz("light");
+      void playSound("update", "driver");
+      announce(
+        `Order ${job.orderNumber ?? ""} is ready for pickup at ${job.pickup.name}.`,
+      );
+    },
+    job?.id,
+  );
+
   if (job?.orderId && chatting) {
     return (
       <ChatScreen
@@ -1144,52 +1231,85 @@ export function CourierApp({ me }: { me: Me }) {
 
   return (
     <Screen>
-      <Header
-        eyebrow={home.data?.coopName ?? " "}
-        title={
-          job
-            ? job.status === "claimed"
-              ? job.arrivedAt
-                ? "Pick up the order"
-                : "Head to the restaurant"
-              : "Deliver the order"
-            : tab === "earnings"
-              ? "Earnings"
-              : tab === "account"
-                ? "Your account"
-                : `Hi, ${me.name.split(" ")[0] ?? "there"}`
-        }
-      />
-
-      {!home.data ? (
-        <View className="flex-1 items-center justify-center gap-3 px-6">
-          {home.error ? (
-            <>
-              <Body className="text-center">
-                We couldn’t load your deliveries. Check your connection.
-              </Body>
-              <Button label="Try again" onPress={() => void home.refetch()} />
-            </>
-          ) : (
-            <Spinner />
-          )}
-        </View>
-      ) : job ? (
-        <ActiveDelivery job={job} onChat={() => setChatting(true)} />
+      {/* The rest stays loaded underneath, so nothing half typed is lost. The
+          header goes, which also closes the account list if it was open. */}
+      {offer ? (
+        <OfferScreen
+          key={offer.offerId}
+          offer={offer}
+          loud={loudOffer === offer.offerId}
+          onExpired={() => {
+            setExpiredOffer(offer.offerId);
+            setMissed(true);
+            stopSound("offer");
+            announce("Time is up. The offer went to another driver.");
+            void refreshCourier();
+          }}
+        />
       ) : (
-        <>
-          <View className="flex-1">
-            {tab === "deliveries" ? (
-              <Deliveries home={home.data} />
-            ) : tab === "earnings" ? (
-              <Earnings />
+        <Header
+          eyebrow={home.data?.coopName ?? " "}
+          title={
+            job
+              ? job.status === "claimed"
+                ? job.arrivedAt
+                  ? "Pick up the order"
+                  : "Head to the restaurant"
+                : "Deliver the order"
+              : tab === "earnings"
+                ? "Earnings"
+                : tab === "account"
+                  ? "Your account"
+                  : `Hi, ${me.name.split(" ")[0] ?? "there"}`
+          }
+        />
+      )}
+
+      <View style={{ flex: 1, display: offer ? "none" : "flex" }}>
+        {!home.data ? (
+          <View className="flex-1 items-center justify-center gap-3 px-6">
+            {home.error ? (
+              <>
+                <Body className="text-center">
+                  We couldn’t load your deliveries. Check your connection.
+                </Body>
+                <Button label="Try again" onPress={() => void home.refetch()} />
+              </>
             ) : (
-              <Account me={me} />
+              <Spinner />
             )}
           </View>
-          <Tabs tabs={COURIER_TABS} value={tab} onChange={setTab} />
-        </>
-      )}
+        ) : job ? (
+          <ActiveDelivery job={job} onChat={() => setChatting(true)} />
+        ) : (
+          <>
+            {missed ? (
+              <View className="gap-2 px-5 pb-4">
+                <Notice>
+                  You missed an offer. The time ran out, so it went to another
+                  driver. It doesn’t count against you.
+                </Notice>
+                <Button
+                  label="OK"
+                  variant="ghost"
+                  className="h-12"
+                  onPress={() => setMissed(false)}
+                />
+              </View>
+            ) : null}
+            <View className="flex-1">
+              {tab === "deliveries" ? (
+                <Deliveries home={home.data} />
+              ) : tab === "earnings" ? (
+                <Earnings />
+              ) : (
+                <Account me={me} />
+              )}
+            </View>
+            <Tabs tabs={COURIER_TABS} value={tab} onChange={setTab} />
+          </>
+        )}
+      </View>
     </Screen>
   );
 }

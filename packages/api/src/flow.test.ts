@@ -223,7 +223,9 @@ void test("an order goes from checkout to delivered and the money adds up", asyn
 
   // Customer and driver can text each other while it is on its way.
   await customer.chat.send({ orderId: placed.id, body: "Buzzer is broken" });
-  assert.equal((await sam.courier.active())?.unread, 1);
+  const waiting = await sam.courier.active();
+  assert.equal(waiting?.unread, 1);
+  assert.equal(waiting.unreadIds.length, 1);
   const thread = await sam.chat.thread({ orderId: placed.id });
   assert.deepEqual(
     thread.messages.map((m) => [m.body, m.mine]),
@@ -231,6 +233,15 @@ void test("an order goes from checkout to delivered and the money adds up", asyn
   );
   await sam.chat.send({ orderId: placed.id, body: "I'll call when I'm there" });
   assert.equal((await customer.order.byId({ id: placed.id })).chat.unread, 1);
+  // The order list carries what the phone alerts on, without opening the order.
+  const inList = async () =>
+    (await customer.order.mine()).find((o) => o.id === placed.id);
+  const listed = await inList();
+  assert.equal(listed?.courierFirstName, "Sam");
+  assert.equal(listed.arrived, false);
+  assert.equal(listed.unreadIds.length, 1);
+  await customer.chat.thread({ orderId: placed.id });
+  assert.deepEqual((await inList())?.unreadIds, []);
   await assert.rejects(alex.chat.thread({ orderId: placed.id }));
 
   await staff.kitchen.markReady({ orderId: placed.id });

@@ -9,6 +9,7 @@ import { cn } from "@opendash/ui";
 import { authClient } from "~/auth/client";
 import { useTRPC } from "~/trpc/react";
 import { EXPERIENCES, setExperience, useExperience } from "./experience";
+import { NewOrderAlerts, NewOrderCount } from "./kitchen-alerts";
 import { buttonClass } from "./ui";
 
 export function Logo({ href = "/" }: { href?: string }) {
@@ -59,6 +60,9 @@ export function Header() {
 
   return (
     <header className="bg-background sticky top-0 z-40 border-b">
+      {experience === "restaurant" && restaurant ? (
+        <NewOrderAlerts restaurantId={restaurant.id} />
+      ) : null}
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:gap-4 sm:px-6">
         <Logo href={EXPERIENCES[experience].home} />
         <nav className="flex flex-1 items-center gap-1 overflow-x-auto">
@@ -72,6 +76,9 @@ export function Header() {
             <>
               <NavLink href="/kitchen" exact>
                 Orders
+                {restaurant ? (
+                  <NewOrderCount restaurantId={restaurant.id} />
+                ) : null}
               </NavLink>
               <NavLink href="/kitchen/menu">Menu</NavLink>
               <NavLink href="/kitchen/sales">Sales</NavLink>

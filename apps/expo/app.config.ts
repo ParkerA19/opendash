@@ -74,6 +74,11 @@ export default ({ config }: ConfigContext): ExpoConfig =>
       "expo-router",
       "expo-secure-store",
       "expo-web-browser",
+      // Only plays the alert sounds, so it never asks for the microphone.
+      [
+        "expo-audio",
+        { microphonePermission: false, recordAudioAndroid: false },
+      ],
       [
         "expo-location",
         {

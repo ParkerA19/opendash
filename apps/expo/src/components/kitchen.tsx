@@ -23,10 +23,19 @@ import {
 } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
+import {
+  announce,
+  buzz,
+  playSound,
+  stopSound,
+  useNewIds,
+  useRepeat,
+} from "~/utils/alerts";
 import { queryClient, trpc } from "~/utils/api";
 import { AccountEnd, ProfileCard } from "./account";
 import { Header, Tabs } from "./header";
 import { ProblemChip, problemItems } from "./report-problem";
+import { SoundCard } from "./sound-card";
 import {
   Body,
   Button,
@@ -353,7 +362,15 @@ function Ticket({
   );
 }
 
-function Orders({ board }: { board: Board }) {
+function Orders({
+  board,
+  ringing,
+  onSeen,
+}: {
+  board: Board;
+  ringing: boolean;
+  onSeen: () => void;
+}) {
   const setOpen = useMutation(
     trpc.kitchen.setOpen.mutationOptions(mutationDefaults),
   );
@@ -368,7 +385,15 @@ function Orders({ board }: { board: Board }) {
   ] as const;
 
   return (
-    <ScrollView contentContainerStyle={scrollContent}>
+    // Touching the orders at all means someone is there and has seen them.
+    <ScrollView contentContainerStyle={scrollContent} onTouchStart={onSeen}>
+      {ringing ? (
+        <Button
+          label="I’ve seen it, stop ringing"
+          variant="ghost"
+          onPress={onSeen}
+        />
+      ) : null}
       <Card className="flex-row items-center justify-between">
         <View className="flex-1 gap-0.5">
           <Text className="text-foreground text-lg font-bold">
@@ -1073,6 +1098,7 @@ function More({ restaurantId, me }: { restaurantId: string; me: Me }) {
         contentContainerStyle={scrollContent}
         keyboardShouldPersistTaps="handled"
       >
+        <SoundCard owner="kitchen" />
         <Choices<MoreSection>
           options={[
             ["page", "Restaurant page"],
@@ -1092,15 +1118,6 @@ function More({ restaurantId, me }: { restaurantId: string; me: Me }) {
               <Muted className="text-base">
                 Test payments are on, so no money moves yet. Adding a bank
                 account for payouts arrives with real payments.
-              </Muted>
-            </Card>
-            <Card className="gap-2">
-              <Text className="text-foreground text-lg font-bold">
-                Notifications
-              </Text>
-              <Muted className="text-base">
-                New orders show while the app is open. Phone notifications and
-                the new-order sound are not switched on yet.
               </Muted>
             </Card>
             <AccountEnd />
@@ -1131,8 +1148,38 @@ export function KitchenApp({
     ...trpc.kitchen.board.queryOptions({ restaurantId }),
     refetchInterval: 4000,
   });
-  const waiting =
-    board.data?.orders.filter((o) => o.status === "placed").length ?? 0;
+  const placed = board.data?.orders.filter((o) => o.status === "placed");
+  const waiting = placed?.length ?? 0;
+  const newOrders = `${waiting} new ${waiting === 1 ? "order" : "orders"}`;
+
+  // A new order rings until someone answers it or shows they have seen it.
+  const [unseen, setUnseen] = useState<string[]>([]);
+  useNewIds(
+    placed?.map((o) => o.id),
+    (fresh) => {
+      setUnseen((ids) => [...ids, ...fresh]);
+      const numbers = placed
+        ?.filter((o) => fresh.includes(o.id))
+        .map((o) => o.number);
+      announce(
+        `New order. Number ${numbers?.join(" and ")}. ${newOrders} waiting for your answer.`,
+      );
+    },
+  );
+  const ringing = placed?.some((o) => unseen.includes(o.id)) ?? false;
+  useRepeat(ringing, 4000, () => {
+    buzz("strong");
+    void playSound("order", "kitchen");
+  });
+  const seen = () => {
+    if (!ringing) return;
+    setUnseen([]);
+    stopSound("order");
+  };
+  const openTab = (next: KitchenTab) => {
+    if (next === "orders") seen();
+    setTab(next);
+  };
 
   return (
     <Screen>
@@ -1146,10 +1193,18 @@ export function KitchenApp({
               : tab === "more"
                 ? "Your restaurant"
                 : waiting > 0
-                  ? `${waiting} new ${waiting === 1 ? "order" : "orders"}`
+                  ? newOrders
                   : "Orders"
         }
       />
+      {tab !== "orders" && waiting > 0 ? (
+        <View className="px-5 pb-4">
+          <Button
+            label={`${newOrders} · See ${waiting === 1 ? "it" : "them"}`}
+            onPress={() => openTab("orders")}
+          />
+        </View>
+      ) : null}
       <View className="flex-1">
         {tab === "menu" ? (
           <Menu restaurantId={restaurantId} />
@@ -1158,7 +1213,7 @@ export function KitchenApp({
         ) : tab === "more" ? (
           <More restaurantId={restaurantId} me={me} />
         ) : board.data ? (
-          <Orders board={board.data} />
+          <Orders board={board.data} ringing={ringing} onSeen={seen} />
         ) : (
           <View className="flex-1 items-center justify-center gap-3 px-6">
             {board.error ? (
@@ -1177,7 +1232,12 @@ export function KitchenApp({
           </View>
         )}
       </View>
-      <Tabs tabs={KITCHEN_TABS} value={tab} onChange={setTab} />
+      <Tabs
+        tabs={KITCHEN_TABS}
+        value={tab}
+        badge={{ tab: "orders", count: waiting, says: newOrders }}
+        onChange={openTab}
+      />
     </Screen>
   );
 }

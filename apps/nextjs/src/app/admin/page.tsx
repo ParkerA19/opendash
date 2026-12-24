@@ -15,6 +15,7 @@ import {
 } from "@opendash/validators";
 
 import { AdminTabs } from "~/components/admin-tabs";
+import { useTabTitle } from "~/components/alerts";
 import { Gate, Page } from "~/components/header";
 import {
   Button,
@@ -267,9 +268,22 @@ function Trouble({ order: o, onManage }: { order: Row; onManage: () => void }) {
 function Overview() {
   const trpc = useTRPC();
   const q = useQuery(
-    trpc.admin.overview.queryOptions(undefined, { refetchInterval: 5000 }),
+    trpc.admin.overview.queryOptions(undefined, {
+      refetchInterval: 5000,
+      // Keeps the count in the tab title right while the tab is hidden. The
+      // next round is the retry, because a retry waits for the tab to be seen.
+      refetchIntervalInBackground: true,
+      retry: false,
+    }),
   );
   const [managing, setManaging] = useState<Row | null>(null);
+  const attention =
+    q.data?.orders.filter((o) => o.unanswered || !!o.trouble).length ?? 0;
+  useTabTitle(
+    attention > 0
+      ? `(${attention}) ${attention === 1 ? "Order needs" : "Orders need"} attention`
+      : null,
+  );
   if (q.isLoading || !q.data) {
     return <p className="text-muted-foreground text-sm">Loading…</p>;
   }

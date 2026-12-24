@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
 import type { KitchenCancelReason } from "@opendash/validators";
@@ -14,6 +14,7 @@ import {
 } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
+import { SoundControl, useKitchenBoard } from "~/components/kitchen-alerts";
 import {
   Button,
   buttonClass,
@@ -212,12 +213,7 @@ function CantMake({
 function Board({ restaurantId }: { restaurantId: string }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const board = useQuery(
-    trpc.kitchen.board.queryOptions(
-      { restaurantId },
-      { refetchInterval: 4000 },
-    ),
-  );
+  const board = useKitchenBoard(restaurantId);
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: trpc.kitchen.board.queryKey() });
   const [error, setError] = useState<string | null>(null);
@@ -267,6 +263,7 @@ function Board({ restaurantId }: { restaurantId: string }) {
     <>
       <div className="flex flex-wrap items-center gap-4">
         <h1 className="flex-1 text-3xl font-bold">{restaurant.name}</h1>
+        <SoundControl />
         <Link href="/kitchen/menu" className={buttonClass("ghost")}>
           Edit menu
         </Link>

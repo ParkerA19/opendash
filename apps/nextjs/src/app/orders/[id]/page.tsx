@@ -4,6 +4,7 @@ import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import type { RouterOutputs } from "@opendash/api";
 import { cn } from "@opendash/ui";
 import {
   countdown,
@@ -14,6 +15,7 @@ import {
   VEHICLE_LABEL,
 } from "@opendash/validators";
 
+import { useNewIds, useTabTitle } from "~/components/alerts";
 import { Gate, Page } from "~/components/header";
 import { ProblemReports, ReportProblem } from "~/components/order-problems";
 import {
@@ -214,6 +216,28 @@ function Chat({ orderId, driver }: { orderId: string; driver: string }) {
   );
 }
 
+function orderHeadline(o: RouterOutputs["order"]["byId"]) {
+  const driver = o.delivery?.courierFirstName ?? "Your driver";
+  switch (o.status) {
+    case "rejected":
+      return `${o.restaurant.name} couldn’t take this order`;
+    case "failed":
+      return "We couldn’t deliver this order";
+    case "cancelled":
+      return "This order was cancelled";
+    case "delivered":
+      return o.delivery?.leftAtDoor
+        ? "Your food is at the door"
+        : "Delivered. Enjoy!";
+    case "picked_up":
+      return `${driver} is ${o.delivery?.doorWait ? "at your door" : "on the way"}`;
+    case "placed":
+      return `Waiting for ${o.restaurant.name} to accept`;
+    default:
+      return `${o.restaurant.name} is preparing your order`;
+  }
+}
+
 function OrderView({ id }: { id: string }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -240,12 +264,20 @@ function OrderView({ id }: { id: string }) {
             ? false
             : 4000;
         },
+        // Keeps the name of the browser tab right while it is hidden.
+        refetchIntervalInBackground: true,
         retry: false,
       },
     ),
   );
   const [reporting, setReporting] = useState(false);
   const o = q.data;
+  const headline = o ? orderHeadline(o) : null;
+  useTabTitle(headline);
+  const [said, setSaid] = useState("");
+  useNewIds(headline ? [headline] : undefined, ([latest]) =>
+    setSaid(latest ?? ""),
+  );
   if (q.isLoading) {
     return <p className="text-muted-foreground text-sm">Loading your order…</p>;
   }
@@ -278,22 +310,6 @@ function OrderView({ id }: { id: string }) {
         ?.createdAt,
     );
 
-  const headline = stopped
-    ? o.status === "rejected"
-      ? `${o.restaurant.name} couldn’t take this order`
-      : failed
-        ? "We couldn’t deliver this order"
-        : "This order was cancelled"
-    : o.status === "delivered"
-      ? o.delivery?.leftAtDoor
-        ? "Your food is at the door"
-        : "Delivered. Enjoy!"
-      : o.status === "picked_up"
-        ? `${o.delivery?.courierFirstName ?? "Your driver"} is ${o.delivery?.doorWait ? "at your door" : "on the way"}`
-        : o.status === "placed"
-          ? `Waiting for ${o.restaurant.name} to accept`
-          : `${o.restaurant.name} is preparing your order`;
-
   return (
     <div className="grid gap-8 lg:grid-cols-[1fr_360px]">
       <div className="flex flex-col gap-6">
@@ -302,6 +318,9 @@ function OrderView({ id }: { id: string }) {
             Order #{o.number} · {o.restaurant.name}
           </p>
           <h1 className="mt-1 text-3xl font-bold">{headline}</h1>
+          <p aria-live="polite" className="sr-only">
+            {said}
+          </p>
           {!stopped && o.estimatedReadyAt && reached < 2 ? (
             <p className="text-muted-foreground mt-1">
               Ready for pickup around {timeOf(o.estimatedReadyAt)}.

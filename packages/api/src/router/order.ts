@@ -411,8 +411,31 @@ export const orderRouter = {
       where: eq(order.customerId, ctx.session.user.id),
       orderBy: desc(order.createdAt),
       limit: 50,
-      with: { restaurant: true },
+      with: {
+        restaurant: true,
+        coop: true,
+        delivery: {
+          with: { courier: { columns: { name: true } } },
+        },
+      },
     });
+    // Only orders with a driver on them can have a message to read.
+    const chatting = rows
+      .filter((o) =>
+        ["claimed", "picked_up"].includes(o.delivery?.status ?? ""),
+      )
+      .map((o) => o.id);
+    const unread =
+      chatting.length > 0
+        ? await ctx.db.query.message.findMany({
+            columns: { id: true, orderId: true },
+            where: and(
+              inArray(message.orderId, chatting),
+              eq(message.senderRole, "courier"),
+              isNull(message.readAt),
+            ),
+          })
+        : [];
     return rows.map((o) => ({
       id: o.id,
       number: o.number,
@@ -420,6 +443,16 @@ export const orderRouter = {
       totalCents: o.totalCents,
       placedAt: o.placedAt,
       restaurantName: o.restaurant.name,
+      courierFirstName: o.delivery?.courier?.name.split(" ")[0] ?? null,
+      /** The driver is at the restaurant. */
+      arrived: !!o.delivery?.arrivedAt,
+      /** The driver is at the door and waiting for an answer. */
+      atDoor:
+        o.delivery?.status === "picked_up" && !!o.delivery.doorWaitStartedAt,
+      leftAtDoor: o.delivery?.leftAtDoor ?? false,
+      noDriverNotice: noDriverNotice(o),
+      /** Messages from the driver the customer hasn't opened yet. */
+      unreadIds: unread.filter((m) => m.orderId === o.id).map((m) => m.id),
     }));
   }),
 

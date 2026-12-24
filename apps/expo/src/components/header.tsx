@@ -41,14 +41,20 @@ export function Header({
   );
 }
 
-/** The bar of sections along the bottom of an experience. */
+/**
+ * The bar of sections along the bottom of an experience. A badge shows a
+ * count on a tab, and `says` is how a screen reader reads it, such as
+ * "2 new orders".
+ */
 export function Tabs<T extends string>({
   tabs,
   value,
+  badge,
   onChange,
 }: {
   tabs: readonly (readonly [T, string])[];
   value: T;
+  badge?: { tab: T; count: number; says: string };
   onChange: (next: T) => void;
 }) {
   return (
@@ -56,26 +62,48 @@ export function Tabs<T extends string>({
       accessibilityRole="tablist"
       className="border-border flex-row border-t px-5 pt-2"
     >
-      {tabs.map(([key, label]) => (
-        <Pressable
-          key={key}
-          accessibilityRole="tab"
-          accessibilityLabel={label}
-          accessibilityState={{ selected: value === key }}
-          onPress={() => onChange(key)}
-          className="h-12 flex-1 items-center justify-center"
-        >
-          <Text
-            className={
-              value === key
-                ? "text-primary text-base font-bold"
-                : "text-muted-foreground text-base font-medium"
-            }
+      {tabs.map(([key, label]) => {
+        const mark = badge?.tab === key && badge.count > 0 ? badge : null;
+        return (
+          <Pressable
+            key={key}
+            accessibilityRole="tab"
+            accessibilityLabel={mark ? `${label}, ${mark.says}` : label}
+            accessibilityState={{ selected: value === key }}
+            onPress={() => onChange(key)}
+            className="h-12 flex-1 flex-row items-center justify-center gap-1.5"
           >
-            {label}
-          </Text>
-        </Pressable>
-      ))}
+            <Text
+              className={
+                value === key
+                  ? "text-primary text-base font-bold"
+                  : "text-muted-foreground text-base font-medium"
+              }
+            >
+              {label}
+            </Text>
+            {mark ? (
+              <View
+                style={{
+                  minWidth: 20,
+                  height: 20,
+                  borderRadius: 10,
+                  paddingHorizontal: 5,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: "#B3261E",
+                }}
+              >
+                <Text
+                  style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}
+                >
+                  {mark.count > 99 ? "99+" : mark.count}
+                </Text>
+              </View>
+            ) : null}
+          </Pressable>
+        );
+      })}
     </View>
   );
 }

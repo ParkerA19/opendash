@@ -290,17 +290,17 @@ export const courierRouter = {
     ]);
     if (!d) return null;
     const unread = d.orderId
-      ? await ctx.db.$count(
-          message,
-          and(
+      ? await ctx.db.query.message.findMany({
+          columns: { id: true },
+          where: and(
             eq(message.orderId, d.orderId),
             eq(message.senderRole, "customer"),
             isNull(message.readAt),
             // Not what was said to a driver before them.
             d.claimedAt ? gte(message.createdAt, d.claimedAt) : undefined,
           ),
-        )
-      : 0;
+        })
+      : [];
     return {
       id: d.id,
       status: d.status,
@@ -320,7 +320,9 @@ export const courierRouter = {
       minutes: d.tripMinutes,
       mapsApp: profile?.mapsApp ?? "apple",
       vehicle: profile?.vehicle ?? null,
-      unread,
+      unread: unread.length,
+      /** Which messages those are, so the phone alerts once for each. */
+      unreadIds: unread.map((m) => m.id),
       pickup: {
         name: d.pickupName,
         phone: d.pickupPhone,

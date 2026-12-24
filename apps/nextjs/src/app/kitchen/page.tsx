@@ -267,23 +267,25 @@ function Board({ restaurantId }: { restaurantId: string }) {
         <Link href="/kitchen/menu" className={buttonClass("ghost")}>
           Edit menu
         </Link>
-        <div className="flex items-center gap-3 rounded-lg border px-3 py-2">
-          <span className="text-sm font-medium">
-            {!restaurant.isOpen
-              ? "Paused"
-              : restaurant.outsideHours
-                ? "Closed for now"
-                : "Taking orders"}
-          </span>
-          <Switch
-            label="Taking orders"
-            checked={restaurant.isOpen}
-            disabled={setOpen.isPending}
-            onChange={(isOpen) => setOpen.mutate({ restaurantId, isOpen })}
-          />
-        </div>
+        {restaurant.paused ? null : (
+          <div className="flex items-center gap-3 rounded-lg border px-3 py-2">
+            <span className="text-sm font-medium">
+              {!restaurant.isOpen
+                ? "Paused"
+                : restaurant.outsideHours
+                  ? "Closed for now"
+                  : "Taking orders"}
+            </span>
+            <Switch
+              label="Taking orders"
+              checked={restaurant.isOpen}
+              disabled={setOpen.isPending}
+              onChange={(isOpen) => setOpen.mutate({ restaurantId, isOpen })}
+            />
+          </div>
+        )}
       </div>
-      {!restaurant.isOpen ? (
+      {restaurant.paused ? null : !restaurant.isOpen ? (
         <div className="mt-4">
           <Notice tone="amber">
             New orders are paused. Customers see you as closed until you switch

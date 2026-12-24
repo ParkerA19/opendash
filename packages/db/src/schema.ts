@@ -71,6 +71,7 @@ export const PROBLEM_KINDS = [
   "other",
 ] as const;
 export const PROBLEM_STATUSES = ["open", "refunded", "closed"] as const;
+export const THUMBS = ["up", "down"] as const;
 export const OFFER_STATUSES = [
   "pending",
   "accepted",
@@ -132,6 +133,9 @@ export const coop = pgTable("coop", (t) => ({
   cookAfterMatch: t.boolean().notNull().default(false),
   /** What a restaurant pays a driver who had accepted when it cancels. */
   cancellationPayCents: t.integer().notNull().default(300),
+  /** How restaurants and drivers reach the operator. Shown when they are paused. */
+  contactPhone: t.text(),
+  contactEmail: t.text(),
   createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
 }));
 
@@ -236,6 +240,10 @@ export const restaurant = pgTable(
     isOpen: t.boolean().notNull().default(true),
     prepMinutes: t.integer().notNull().default(25),
     stripeAccountId: t.text(),
+    /** Set while the operator has paused it. The kitchen can't undo this. */
+    pausedAt: t.timestamp({ withTimezone: true }),
+    /** When the operator took it off OpenDash. Its orders and money stay. */
+    removedAt: t.timestamp({ withTimezone: true }),
     createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
   }),
   (table) => [uniqueIndex("restaurant_slug_unique").on(table.slug)],
@@ -308,7 +316,10 @@ export const menuItem = pgTable("menu_item", (t) => ({
   name: t.text().notNull(),
   description: t.text(),
   priceCents: t.integer().notNull(),
+  /** Off means hidden: customers don't see the dish at all. */
   isAvailable: t.boolean().notNull().default(true),
+  /** Shown as sold out until this moment, the start of the next day. */
+  soldOutUntil: t.timestamp({ withTimezone: true }),
   imageUrl: t.text(),
   position: t.integer().notNull().default(0),
 }));
@@ -333,6 +344,8 @@ export const option = pgTable("option", (t) => ({
     .references(() => optionGroup.id, { onDelete: "cascade" }),
   name: t.text().notNull(),
   extraCents: t.integer().notNull().default(0),
+  /** Off means sold out: customers see it but can't pick it. */
+  isAvailable: t.boolean().notNull().default(true),
   position: t.integer().notNull().default(0),
 }));
 
@@ -642,6 +655,22 @@ export const orderProblem = pgTable(
   ],
 );
 
+/** What the customer thought of the food and the delivery. Both are optional. */
+export const orderRating = pgTable("order_rating", (t) => ({
+  id: t.uuid().primaryKey().defaultRandom(),
+  orderId: t
+    .uuid()
+    .notNull()
+    .unique()
+    .references(() => order.id, { onDelete: "cascade" }),
+  food: t.text({ enum: THUMBS }),
+  foodNote: t.text(),
+  delivery: t.text({ enum: THUMBS }),
+  deliveryNote: t.text(),
+  createdAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
+  updatedAt: t.timestamp({ withTimezone: true }).notNull().defaultNow(),
+}));
+
 // ------------------------------------------------------------- Relations
 
 export const coopRelations = relations(coop, ({ many }) => ({
@@ -746,6 +775,11 @@ export const orderRelations = relations(order, ({ one, many }) => ({
   ledger: many(ledgerEntry),
   messages: many(message),
   problems: many(orderProblem),
+  rating: one(orderRating),
+}));
+
+export const orderRatingRelations = relations(orderRating, ({ one }) => ({
+  order: one(order, { fields: [orderRating.orderId], references: [order.id] }),
 }));
 
 export const orderProblemRelations = relations(orderProblem, ({ one }) => ({

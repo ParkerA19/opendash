@@ -42,6 +42,8 @@ import {
   advanceMatching,
   claimDelivery,
 } from "../lib/matching";
+import { driverRatings } from "../lib/ratings";
+import { driverPaused, freeDriver, operatorContact } from "../lib/standing";
 import { dayLabel, startOfDay } from "../lib/time";
 import { roleProcedure } from "../trpc";
 
@@ -168,13 +170,13 @@ export const courierRouter = {
       await advanceMatching(ctx.db, courier.coopId);
     }
 
-    const [doneToday, active, ended, offer, open] = await Promise.all([
+    const [doneToday, active, ended, offer, open, contact] = await Promise.all([
       ctx.db.query.delivery.findMany({
         where: paidTrips(me, startOfDay()),
       }),
       activeDelivery(ctx.db, me),
       justEnded(ctx.db, me),
-      courier.state === "available"
+      courier.state === "available" && !courier.paused
         ? ctx.db.query.deliveryOffer.findFirst({
             where: and(
               eq(deliveryOffer.courierId, me),
@@ -184,7 +186,7 @@ export const courierRouter = {
             with: { delivery: { with: { order: true } } },
           })
         : Promise.resolve(undefined),
-      courier.state === "offline"
+      courier.state === "offline" || courier.paused
         ? Promise.resolve([])
         : ctx.db.query.delivery.findMany({
             where: and(
@@ -196,12 +198,15 @@ export const courierRouter = {
             orderBy: asc(delivery.createdAt),
             with: { order: true },
           }),
+      courier.paused ? operatorContact(ctx.db, courier.coopId) : null,
     ]);
 
     return {
       state: courier.state,
       vehicle: courier.vehicle,
       coopName: courier.coopName,
+      /** Set while the operator has suspended them, with how to get in touch. */
+      paused: contact,
       today: {
         earnedCents: doneToday.reduce((s, d) => s + d.courierPayCents, 0),
         payCents: doneToday.reduce((s, d) => s + d.basePayCents, 0),
@@ -229,8 +234,11 @@ export const courierRouter = {
   setOnline: roleProcedure
     .input(z.object({ online: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      requireCourier(ctx.roles);
+      const courier = requireCourier(ctx.roles);
       const me = ctx.session.user.id;
+      if (input.online && courier.paused) {
+        throw await driverPaused(ctx.db, courier.coopId);
+      }
       const active = await activeDelivery(ctx.db, me);
       if (active && !input.online) {
         throw new TRPCError({
@@ -471,7 +479,7 @@ export const courierRouter = {
           },
         });
         if (job.orderId) await assignCourierLedger(tx, job.orderId, null);
-        await setCourierState(tx, me, "available");
+        await freeDriver(tx, me);
       });
       return { ok: true };
     }),
@@ -646,11 +654,15 @@ export const courierRouter = {
   /** Pay and tips for today, this week and this month, and past trips. */
   earnings: roleProcedure.query(async ({ ctx }) => {
     requireCourier(ctx.roles);
-    const rows = await ctx.db.query.delivery.findMany({
-      where: paidTrips(ctx.session.user.id, startOfDay(30)),
-      orderBy: desc(endedAt),
-      with: { order: true },
-    });
+    const me = ctx.session.user.id;
+    const [rows, ratings] = await Promise.all([
+      ctx.db.query.delivery.findMany({
+        where: paidTrips(me, startOfDay(30)),
+        orderBy: desc(endedAt),
+        with: { order: true },
+      }),
+      driverRatings(ctx.db, [me]),
+    ]);
     // One line per day: the daily pay statement.
     const days = new Map<
       string,
@@ -673,6 +685,8 @@ export const courierRouter = {
       days.set(key, entry);
     }
     return {
+      /** Thumbs over the last 100 deliveries. Never who gave which. */
+      rating: ratings.get(me) ?? { up: 0, down: 0 },
       today: totals(rows, startOfDay()),
       week: totals(rows, startOfDay(6)),
       month: totals(rows, startOfDay(29)),

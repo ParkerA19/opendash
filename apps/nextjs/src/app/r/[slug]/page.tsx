@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 
@@ -87,8 +87,10 @@ function OptionPicker({
               <div className="mt-2 flex flex-col">
                 {g.options.map((o) => {
                   const checked = mine.includes(o.id);
+                  const soldOut = !o.isAvailable;
                   const full =
-                    !single && !checked && mine.length >= g.maxChoices;
+                    soldOut ||
+                    (!single && !checked && mine.length >= g.maxChoices);
                   return (
                     <label
                       key={o.id}
@@ -115,7 +117,9 @@ function OptionPicker({
                         }
                       />
                       <span className="flex-1">{o.name}</span>
-                      {o.extraCents !== 0 ? (
+                      {soldOut ? (
+                        <span className="font-semibold">Sold out</span>
+                      ) : o.extraCents !== 0 ? (
                         <span className="text-muted-foreground">
                           {o.extraCents > 0 ? "+" : "−"}
                           {formatCents(Math.abs(o.extraCents))}
@@ -141,9 +145,18 @@ function OptionPicker({
 function CartPanel({ restaurant }: { restaurant: Restaurant }) {
   const { cart, setQuantity, setNote, subtotalCents } = useCart();
   const mine = cart?.restaurantId === restaurant.id ? cart : null;
+  const panel = useRef<HTMLElement>(null);
+  // "Order again" leads straight to the cart, which on a phone is far down.
+  useEffect(() => {
+    if (window.location.hash === "#cart") panel.current?.scrollIntoView();
+  }, []);
 
   return (
-    <aside className="lg:sticky lg:top-20 lg:self-start">
+    <aside
+      ref={panel}
+      id="cart"
+      className="scroll-mt-20 lg:sticky lg:top-20 lg:self-start"
+    >
       <div className="rounded-xl border p-5">
         <h2 className="text-lg font-bold">Your cart</h2>
         {!mine ? (
@@ -292,7 +305,13 @@ export default function RestaurantPage(props: {
             </Link>
             <div className="mt-2 flex flex-wrap items-center gap-3">
               <h1 className="text-3xl font-bold">{r.name}</h1>
-              {r.isOpen ? <Chip tone="green">Open</Chip> : <Chip>Closed</Chip>}
+              {r.isOpen ? (
+                <Chip tone="green">Open</Chip>
+              ) : r.unavailable ? (
+                <Chip tone="amber">Temporarily unavailable</Chip>
+              ) : (
+                <Chip>Closed</Chip>
+              )}
             </div>
             <p className="text-muted-foreground mt-1 text-sm">
               {r.cuisine} · {r.line1}, {r.city}
@@ -352,7 +371,7 @@ export default function RestaurantPage(props: {
                       ) : null}
                       <div className="mt-auto pt-3">
                         {!item.isAvailable ? (
-                          <Chip tone="amber">Sold out today</Chip>
+                          <Chip tone="amber">Sold out</Chip>
                         ) : (
                           <Button
                             variant="ghost"

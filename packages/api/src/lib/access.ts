@@ -100,10 +100,7 @@ export async function leaveRestaurants(db: DbOrTx, userId: string) {
 export async function getRoles(db: DbOrTx, userId: string) {
   const [memberships, courier, staff] = await Promise.all([
     db.query.coopMember.findMany({
-      where: and(
-        eq(coopMember.userId, userId),
-        eq(coopMember.status, "active"),
-      ),
+      where: eq(coopMember.userId, userId),
       with: { coop: true },
     }),
     db.query.courierProfile.findFirst({
@@ -117,30 +114,35 @@ export async function getRoles(db: DbOrTx, userId: string) {
   ]);
 
   const adminOf = memberships
-    .filter((m) => m.role === "admin")
+    .filter((m) => m.role === "admin" && m.status === "active")
     .map((m) => ({ coopId: m.coopId, coopName: m.coop.name }));
-  const isActiveCourier = memberships.some(
+  const driving = memberships.find(
     (m) => m.role === "courier" && m.coopId === courier?.coopId,
   );
 
   return {
     adminOf,
     courier:
-      courier && isActiveCourier
+      courier && driving
         ? {
             coopId: courier.coopId,
             coopName: courier.coop.name,
             vehicle: courier.vehicle,
             state: courier.state,
+            /** Suspended: no new deliveries, but the rest of the app works. */
+            paused: driving.status === "suspended",
           }
         : null,
-    restaurants: staff.map((s) => ({
-      id: s.restaurantId,
-      name: s.restaurant.name,
-      slug: s.restaurant.slug,
-      coopId: s.restaurant.coopId,
-      role: s.role,
-    })),
+    // One the operator took off OpenDash no longer has any screens.
+    restaurants: staff
+      .filter((s) => !s.restaurant.removedAt)
+      .map((s) => ({
+        id: s.restaurantId,
+        name: s.restaurant.name,
+        slug: s.restaurant.slug,
+        coopId: s.restaurant.coopId,
+        role: s.role,
+      })),
   };
 }
 

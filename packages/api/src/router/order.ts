@@ -2,20 +2,24 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { and, desc, eq, gte, inArray, isNull, sql } from "@opendash/db";
+import { and, asc, desc, eq, gte, inArray, isNull, sql } from "@opendash/db";
 import {
   address,
   courierProfile,
   delivery,
   menuItem,
   message,
+  option,
+  optionGroup,
   order,
   orderEvent,
   orderItem,
   orderItemOption,
   orderProblem,
+  orderRating,
   payment,
   restaurant,
+  THUMBS,
   user,
 } from "@opendash/db/schema";
 import {
@@ -24,10 +28,13 @@ import {
   deliveryPriceCents,
   formulaPayCents,
   PlaceOrderInput,
+  RATE_HOURS,
   REPORT_HOURS,
   ReportProblemInput,
 } from "@opendash/validators";
 
+import { orderAgain } from "../lib/again";
+import { dishState } from "../lib/dishes";
 import { doorWait } from "../lib/door";
 import { PriceChangedError } from "../lib/errors";
 import { moveOrder, refundAndClose } from "../lib/flow";
@@ -36,6 +43,7 @@ import { settle, writeLedger } from "../lib/money";
 import { hold } from "../lib/payments";
 import { deliveryProblem, locateFor, tripFor } from "../lib/places";
 import { describeProblem } from "../lib/problems";
+import { inRatingWindow } from "../lib/ratings";
 import { autoCancelAt, sweepUnanswered } from "../lib/tick";
 import { takingOrders } from "../lib/time";
 import { protectedProcedure, publicProcedure, roleProcedure } from "../trpc";
@@ -72,6 +80,16 @@ function inReportWindow(deliveredAt: Date | null | undefined) {
     deliveredAt != null &&
     Date.now() - deliveredAt.getTime() <= REPORT_HOURS * 60 * 60 * 1000
   );
+}
+
+/** Orders that are over, one way or another, and can be ordered again. */
+const OVER = ["delivered", "failed", "rejected", "cancelled"];
+
+function canOrderAgain(o: {
+  status: string;
+  restaurant: { removedAt: Date | null };
+}) {
+  return OVER.includes(o.status) && o.restaurant.removedAt == null;
 }
 
 /** A map point, or null when either coordinate is missing. */
@@ -207,7 +225,14 @@ export const orderRouter = {
             message: "Something in your cart is no longer on the menu.",
           });
         }
-        if (!item.isAvailable) {
+        const state = dishState(item);
+        if (state === "hidden") {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: `${item.name} is not on the menu right now. Remove it to continue.`,
+          });
+        }
+        if (state === "sold_out_today") {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
             message: `${item.name} just sold out. Remove it to continue.`,
@@ -228,6 +253,13 @@ export const orderRouter = {
             throw new TRPCError({
               code: "BAD_REQUEST",
               message: `Choose ${group.minChoices === group.maxChoices ? group.minChoices : `${group.minChoices} to ${group.maxChoices}`} for "${group.name}" on ${item.name}.`,
+            });
+          }
+          const gone = picks.find((o) => !o.isAvailable);
+          if (gone) {
+            throw new TRPCError({
+              code: "PRECONDITION_FAILED",
+              message: `${gone.name} just sold out. Remove ${item.name} from your cart, then add it again with another choice.`,
             });
           }
           for (const pick of picks) {
@@ -277,6 +309,20 @@ export const orderRouter = {
       );
 
       return ctx.db.transaction(async (tx) => {
+        // Held until the order is in, so the operator can't pause or remove
+        // the restaurant halfway through.
+        const [still] = await tx
+          .select()
+          .from(restaurant)
+          .where(eq(restaurant.id, r.id))
+          .for("share");
+        const now = still ? takingOrders({ ...still, hours: null }) : null;
+        if (!now?.open) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: now?.message ?? "This restaurant is no longer here.",
+          });
+        }
         const [created] = await tx
           .insert(order)
           .values({
@@ -439,6 +485,7 @@ export const orderRouter = {
       totalCents: o.totalCents,
       placedAt: o.placedAt,
       restaurantName: o.restaurant.name,
+      canOrderAgain: canOrderAgain(o),
       courierFirstName: o.delivery?.courier?.name.split(" ")[0] ?? null,
       /** The driver is at the restaurant. */
       arrived: !!o.delivery?.arrivedAt,
@@ -479,6 +526,7 @@ export const orderRouter = {
           ledger: true,
           payments: true,
           problems: { orderBy: desc(orderProblem.createdAt) },
+          rating: true,
         },
       });
       if (!o) throw new TRPCError({ code: "NOT_FOUND" });
@@ -650,6 +698,21 @@ export const orderRouter = {
           o.status === "delivered" &&
           inReportWindow(o.delivery?.deliveredAt) &&
           !o.problems.some((p) => p.status === "open"),
+        canOrderAgain: isCustomer && canOrderAgain(o),
+        /** The customer's own answers. Nobody else reads them here. */
+        rating:
+          isCustomer && o.rating
+            ? {
+                food: o.rating.food,
+                foodNote: o.rating.foodNote,
+                delivery: o.rating.delivery,
+                deliveryNote: o.rating.deliveryNote,
+              }
+            : null,
+        canRate:
+          isCustomer &&
+          o.status === "delivered" &&
+          inRatingWindow(o.delivery?.deliveredAt),
         paymentProvider: o.payments[0]?.provider ?? null,
         refunded: o.payments.some((p) => p.status === "refunded"),
         // Where the customer's money went. Empty when they paid nothing.
@@ -772,6 +835,100 @@ export const orderRouter = {
         });
       }
       return { id: created.id };
+    }),
+
+  /**
+   * Thumbs up or down for the food or the delivery, with an optional note.
+   * Sending it again changes the answer. A note that is left out stays as it
+   * was, and an empty one is removed.
+   */
+  rate: protectedProcedure
+    .input(
+      z.object({
+        orderId: z.uuid(),
+        about: z.enum(["food", "delivery"]),
+        thumb: z.enum(THUMBS),
+        note: z.string().trim().max(300).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const o = await ctx.db.query.order.findFirst({
+        where: and(
+          eq(order.id, input.orderId),
+          eq(order.customerId, ctx.session.user.id),
+        ),
+        with: { delivery: true },
+      });
+      if (!o) throw new TRPCError({ code: "NOT_FOUND" });
+      if (o.status !== "delivered") {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "You can rate an order once it is delivered.",
+        });
+      }
+      if (!inRatingWindow(o.delivery?.deliveredAt)) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: `Orders can be rated for ${RATE_HOURS} hours after delivery.`,
+        });
+      }
+      const note = input.note === undefined ? undefined : input.note || null;
+      const answer =
+        input.about === "food"
+          ? { food: input.thumb, foodNote: note }
+          : { delivery: input.thumb, deliveryNote: note };
+      await ctx.db
+        .insert(orderRating)
+        .values({ orderId: o.id, ...answer })
+        .onConflictDoUpdate({
+          target: orderRating.orderId,
+          set: { ...answer, updatedAt: new Date() },
+        });
+      return { ok: true };
+    }),
+
+  /**
+   * A past order as a new cart: today's prices, only what can be ordered now,
+   * and a sentence for everything that had to change. Orders nothing.
+   */
+  again: protectedProcedure
+    .input(z.object({ id: z.uuid() }))
+    .query(async ({ ctx, input }) => {
+      const o = await ctx.db.query.order.findFirst({
+        where: and(
+          eq(order.id, input.id),
+          eq(order.customerId, ctx.session.user.id),
+        ),
+        with: { restaurant: true, items: { with: { options: true } } },
+      });
+      if (!o) throw new TRPCError({ code: "NOT_FOUND" });
+      const taking = takingOrders(o.restaurant);
+      if (o.restaurant.removedAt) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: `${o.restaurant.name} is no longer on OpenDash, so you can’t order from it again.`,
+        });
+      }
+      const menu = await ctx.db.query.menuItem.findMany({
+        where: eq(menuItem.restaurantId, o.restaurantId),
+        with: {
+          optionGroups: {
+            orderBy: asc(optionGroup.position),
+            with: { options: { orderBy: asc(option.position) } },
+          },
+        },
+      });
+      return {
+        restaurant: {
+          id: o.restaurant.id,
+          slug: o.restaurant.slug,
+          name: o.restaurant.name,
+        },
+        /** Why it can't take an order now and when it opens, or null. */
+        closedMessage: taking.message,
+        note: o.note ?? "",
+        ...orderAgain(o.items, menu),
+      };
     }),
 
   /** The customer chooses to keep waiting for a driver or for an answer. */

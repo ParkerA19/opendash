@@ -23,6 +23,7 @@ import {
   writeLedger,
 } from "./money";
 import { capture, refund } from "./payments";
+import { freeDriver } from "./standing";
 
 /** The only moves an order may make. Anything else is refused. */
 export const ORDER_MOVES: Record<OrderStatus, OrderStatus[]> = {
@@ -242,10 +243,7 @@ export async function refundAndClose(
         ),
       );
     if (job.courierId) {
-      await tx
-        .update(courierProfile)
-        .set({ state: "available" })
-        .where(eq(courierProfile.userId, job.courierId));
+      await freeDriver(tx, job.courierId);
     }
   }
   return updated;
@@ -304,10 +302,7 @@ export async function completeDelivery(
     await settleOrder(tx, job.orderId);
   }
   if (job.courierId) {
-    await tx
-      .update(courierProfile)
-      .set({ state: "available" })
-      .where(eq(courierProfile.userId, job.courierId));
+    await freeDriver(tx, job.courierId);
   }
 }
 
@@ -369,11 +364,15 @@ export async function failDelivery(
     payCents,
   });
   if (job.courierId) {
-    await tx
-      .update(courierProfile)
+    if (input.reason === "driver_issue") {
       // Someone whose bike just broke shouldn't be offered the next trip.
-      .set({ state: input.reason === "driver_issue" ? "offline" : "available" })
-      .where(eq(courierProfile.userId, job.courierId));
+      await tx
+        .update(courierProfile)
+        .set({ state: "offline" })
+        .where(eq(courierProfile.userId, job.courierId));
+    } else {
+      await freeDriver(tx, job.courierId);
+    }
   }
   return { payCents };
 }

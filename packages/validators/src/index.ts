@@ -230,6 +230,22 @@ export function newCheckoutKey(): string {
   return `${Date.now().toString(36)}-${part()}-${part()}`;
 }
 
+/** The same dish with the same choices is one line in a cart. */
+export function cartLineKey(menuItemId: string, optionIds: string[]): string {
+  return [menuItemId, ...[...optionIds].sort()].join("|");
+}
+
+/** Whether two carts hold the same dishes, choices and quantities. */
+export function sameLines(
+  a: { key: string; quantity: number }[],
+  b: { key: string; quantity: number }[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((l) => b.some((x) => x.key === l.key && x.quantity === l.quantity))
+  );
+}
+
 /** Brings the prices saved in a cart up to date with the menu. */
 export function repriceLines<
   T extends { menuItemId: string; optionIds: string[]; unitPriceCents: number },
@@ -297,6 +313,8 @@ const FIELD_NAMES: Record<string, string> = {
   amountCents: "refund amount",
   maxDeliveryMiles: "farthest delivery",
   reply: "reply",
+  contactPhone: "contact phone number",
+  contactEmail: "contact email address",
 };
 
 /**
@@ -431,6 +449,40 @@ export function countdown(until: Date, now: number = Date.now()) {
   return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
 }
 
+/** What a customer can say about the food or the delivery. */
+export type Thumb = "up" | "down";
+export const THUMB_LABEL: Record<Thumb, string> = {
+  up: "Good",
+  down: "Not good",
+};
+
+/** How long after delivery a customer can rate it, or change their answer. */
+export const RATE_HOURS = 48;
+
+/** "95% thumbs up from 20 ratings", or a plain line when there are none. */
+export function ratingText(r: { up: number; down: number }) {
+  const count = r.up + r.down;
+  if (count === 0) return "No ratings yet";
+  return `${Math.round((r.up / count) * 100)}% thumbs up from ${count} ${count === 1 ? "rating" : "ratings"}`;
+}
+
+/** What a restaurant or driver reads about getting in touch when paused. */
+export function contactText(
+  contact: { phone: string | null; email: string | null } | null | undefined,
+) {
+  const ways = [contact?.phone, contact?.email].filter(Boolean).join(" or ");
+  return ways ? `Contact OpenDash at ${ways}.` : "Contact OpenDash.";
+}
+
+/** The three ways a dish can stand, as the kitchen sets them. */
+export const DISH_STATES = ["available", "sold_out_today", "hidden"] as const;
+export type DishState = (typeof DISH_STATES)[number];
+export const DISH_STATE_LABEL: Record<DishState, string> = {
+  available: "Available",
+  sold_out_today: "Sold out today",
+  hidden: "Hidden",
+};
+
 export const VEHICLE_LABEL = {
   bike: "Bike",
   scooter: "Scooter",
@@ -508,6 +560,7 @@ export const MenuItemInput = z.object({
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().max(240).optional(),
   priceCents: z.number().int().min(0).max(100000),
-  isAvailable: z.boolean().default(true),
+  /** Left out when an edit should not change it. */
+  isAvailable: z.boolean().optional(),
 });
 export type MenuItemInput = z.infer<typeof MenuItemInput>;

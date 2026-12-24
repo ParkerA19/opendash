@@ -3,6 +3,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 import {
+  cartLineKey,
   MAX_QUANTITY,
   newCheckoutKey,
   repriceLines,
@@ -86,7 +87,7 @@ export function useCart() {
               restaurantName: restaurant.name,
               lines: [],
             };
-      const key = [line.menuItemId, ...[...line.optionIds].sort()].join("|");
+      const key = cartLineKey(line.menuItemId, line.optionIds);
       const existing = base.lines.find((l) => l.key === key);
       write({
         ...base,
@@ -142,6 +143,9 @@ export function useCart() {
 
   const clear = useCallback(() => write(null), []);
 
+  /** Puts a whole new cart in place of the old one. */
+  const replace = useCallback((next: Cart) => write(next), []);
+
   const subtotalCents = (cart?.lines ?? []).reduce(
     (sum, l) => sum + l.unitPriceCents * l.quantity,
     0,
@@ -156,6 +160,7 @@ export function useCart() {
     reprice,
     checkoutKey,
     clear,
+    replace,
     subtotalCents,
     count,
   };

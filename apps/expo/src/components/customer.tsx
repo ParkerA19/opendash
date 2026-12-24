@@ -38,6 +38,8 @@ import { AddressQuestion, useAddressCheck } from "./address-check";
 import { ChatScreen } from "./chat";
 import { Header, Tabs } from "./header";
 import { place, routeSummary, TripMap, useRoute } from "./map";
+import { OrderAgain } from "./order-again";
+import { RateOrder } from "./rate-order";
 import { ProblemReports, ReportProblem } from "./report-problem";
 import {
   Body,
@@ -216,7 +218,9 @@ function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
               </View>
               {r.tooFarFrom ? (
                 <Chip tone="amber">Too far</Chip>
-              ) : r.isOpen ? null : (
+              ) : r.isOpen ? null : r.unavailable ? (
+                <Chip tone="amber">Temporarily unavailable</Chip>
+              ) : (
                 <Chip>Closed</Chip>
               )}
             </View>
@@ -299,17 +303,21 @@ function OptionPicker({
             </View>
             {g.options.map((o) => {
               const on = (picked[g.id] ?? []).includes(o.id);
+              const out = !o.isAvailable;
               return (
                 <Pressable
                   key={o.id}
                   accessibilityRole={g.maxChoices === 1 ? "radio" : "checkbox"}
-                  accessibilityLabel={`${g.name}: ${o.name}`}
-                  accessibilityState={{ checked: on }}
+                  accessibilityLabel={`${g.name}: ${o.name}${out ? ", sold out" : ""}`}
+                  accessibilityState={{ checked: on, disabled: out }}
+                  disabled={out}
                   onPress={() => toggle(g, o.id)}
                   className={
                     on
                       ? "border-primary bg-accent flex-row items-center justify-between rounded-xl border px-4 py-3"
-                      : "border-border flex-row items-center justify-between rounded-xl border px-4 py-3"
+                      : out
+                        ? "border-border bg-muted flex-row items-center justify-between rounded-xl border px-4 py-3"
+                        : "border-border flex-row items-center justify-between rounded-xl border px-4 py-3"
                   }
                 >
                   <Text
@@ -322,9 +330,11 @@ function OptionPicker({
                     {o.name}
                   </Text>
                   <Muted>
-                    {o.extraCents === 0
-                      ? ""
-                      : `${o.extraCents > 0 ? "+" : ""}${formatCents(o.extraCents)}`}
+                    {out
+                      ? "Sold out"
+                      : o.extraCents === 0
+                        ? ""
+                        : `${o.extraCents > 0 ? "+" : ""}${formatCents(o.extraCents)}`}
                   </Muted>
                 </Pressable>
               );
@@ -1221,7 +1231,17 @@ function DoorWait({
   );
 }
 
-function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
+function OrderDetail({
+  id,
+  cartOwner,
+  onChat,
+  onCart,
+}: {
+  id: string;
+  cartOwner: string;
+  onChat: () => void;
+  onCart: () => void;
+}) {
   const q = useOrder(id);
   const o = q.data;
   const refresh = () =>
@@ -1278,7 +1298,10 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
     );
 
   return (
-    <ScrollView contentContainerStyle={scrollContent}>
+    <ScrollView
+      contentContainerStyle={scrollContent}
+      keyboardShouldPersistTaps="handled"
+    >
       {o.delivery?.doorWait ? (
         <DoorWait driver={driver} wait={o.delivery.doorWait} onChat={onChat} />
       ) : null}
@@ -1430,6 +1453,15 @@ function OrderDetail({ id, onChat }: { id: string; onChat: () => void }) {
         </Card>
       )}
 
+      {o.canOrderAgain ? (
+        <OrderAgain
+          orderId={o.id}
+          orderNumber={o.number}
+          cartOwner={cartOwner}
+          onCart={onCart}
+        />
+      ) : null}
+      <RateOrder key={o.id} order={o} onReport={() => setReporting(true)} />
       <ProblemReports problems={o.problems} />
       {o.canReportProblem ? (
         <Card className="gap-3">
@@ -1601,7 +1633,15 @@ function newMessages(count: number) {
   return `${count} new ${count === 1 ? "message" : "messages"}`;
 }
 
-function OrderList({ onOpen }: { onOpen: (id: string) => void }) {
+function OrderList({
+  cartOwner,
+  onOpen,
+  onCart,
+}: {
+  cartOwner: string;
+  onOpen: (id: string) => void;
+  onCart: () => void;
+}) {
   const q = useQuery({
     ...trpc.order.mine.queryOptions(),
     refetchInterval: 5000,
@@ -1620,55 +1660,64 @@ function OrderList({ onOpen }: { onOpen: (id: string) => void }) {
   return (
     <ScrollView contentContainerStyle={scrollContent}>
       {q.data.map((o) => (
-        <Pressable
-          key={o.id}
-          accessibilityRole="button"
-          accessibilityLabel={`Order ${o.number} from ${o.restaurantName}. ${orderHeadline(o)}.${o.unreadIds.length > 0 ? ` ${newMessages(o.unreadIds.length)}.` : ""}`}
-          onPress={() => onOpen(o.id)}
-          className="active:opacity-70"
-        >
-          <Card className="gap-2">
-            <View className="flex-row items-start justify-between gap-3">
-              <View className="flex-1">
-                <Text className="text-foreground text-lg font-bold">
-                  {o.restaurantName}
-                </Text>
-                <Muted>
-                  #{o.number} · {dayOf(o.placedAt)} ·{" "}
-                  {formatCents(o.totalCents)}
-                </Muted>
+        <Card key={o.id} className="gap-3">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Order ${o.number} from ${o.restaurantName}. ${orderHeadline(o)}.${o.unreadIds.length > 0 ? ` ${newMessages(o.unreadIds.length)}.` : ""}`}
+            onPress={() => onOpen(o.id)}
+            className="active:opacity-70"
+          >
+            <View className="gap-2">
+              <View className="flex-row items-start justify-between gap-3">
+                <View className="flex-1">
+                  <Text className="text-foreground text-lg font-bold">
+                    {o.restaurantName}
+                  </Text>
+                  <Muted>
+                    #{o.number} · {dayOf(o.placedAt)} ·{" "}
+                    {formatCents(o.totalCents)}
+                  </Muted>
+                </View>
+                <Chip
+                  tone={
+                    o.status === "delivered"
+                      ? "gray"
+                      : ["rejected", "cancelled", "failed"].includes(o.status)
+                        ? "amber"
+                        : "green"
+                  }
+                >
+                  {o.status === "delivered"
+                    ? "Delivered"
+                    : o.status === "rejected"
+                      ? "Not accepted"
+                      : o.status === "cancelled"
+                        ? "Cancelled"
+                        : o.status === "failed"
+                          ? "Not delivered"
+                          : o.status === "picked_up"
+                            ? "On its way"
+                            : o.status === "placed"
+                              ? "Sent"
+                              : "Being prepared"}
+                </Chip>
               </View>
-              <Chip
-                tone={
-                  o.status === "delivered"
-                    ? "gray"
-                    : ["rejected", "cancelled", "failed"].includes(o.status)
-                      ? "amber"
-                      : "green"
-                }
-              >
-                {o.status === "delivered"
-                  ? "Delivered"
-                  : o.status === "rejected"
-                    ? "Not accepted"
-                    : o.status === "cancelled"
-                      ? "Cancelled"
-                      : o.status === "failed"
-                        ? "Not delivered"
-                        : o.status === "picked_up"
-                          ? "On its way"
-                          : o.status === "placed"
-                            ? "Sent"
-                            : "Being prepared"}
-              </Chip>
+              {o.unreadIds.length > 0 ? (
+                <Text className="text-primary text-base font-semibold">
+                  {`${newMessages(o.unreadIds.length)} from ${o.courierFirstName ?? "your driver"}`}
+                </Text>
+              ) : null}
             </View>
-            {o.unreadIds.length > 0 ? (
-              <Text className="text-primary text-base font-semibold">
-                {`${newMessages(o.unreadIds.length)} from ${o.courierFirstName ?? "your driver"}`}
-              </Text>
-            ) : null}
-          </Card>
-        </Pressable>
+          </Pressable>
+          {o.canOrderAgain ? (
+            <OrderAgain
+              orderId={o.id}
+              orderNumber={o.number}
+              cartOwner={cartOwner}
+              onCart={onCart}
+            />
+          ) : null}
+        </Card>
       ))}
     </ScrollView>
   );
@@ -1927,12 +1976,16 @@ type CustomerTab = (typeof CUSTOMER_TABS)[number][0];
 
 function OrderScreen({
   id,
+  cartOwner,
   onBack,
   onChat,
+  onCart,
 }: {
   id: string;
+  cartOwner: string;
   onBack: () => void;
   onChat: () => void;
+  onCart: () => void;
 }) {
   const q = useOrder(id);
   const o = q.data;
@@ -1956,7 +2009,17 @@ function OrderScreen({
             : "Your order"
         }
       />
-      <OrderDetail id={id} onChat={onChat} />
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={{ flex: 1 }}
+      >
+        <OrderDetail
+          id={id}
+          cartOwner={cartOwner}
+          onChat={onChat}
+          onCart={onCart}
+        />
+      </KeyboardAvoidingView>
     </Screen>
   );
 }
@@ -2069,7 +2132,9 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
           setTab("orders");
           setView({ name: "home" });
         }}
+        cartOwner={cartOwner}
         onChat={() => setView({ name: "chat", id: view.id })}
+        onCart={() => setView({ name: "cart" })}
       />
     );
   }
@@ -2107,7 +2172,11 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
             onOpen={(slug) => setView({ name: "restaurant", slug })}
           />
         ) : tab === "orders" ? (
-          <OrderList onOpen={(id) => setView({ name: "order", id })} />
+          <OrderList
+            cartOwner={cartOwner}
+            onOpen={(id) => setView({ name: "order", id })}
+            onCart={() => setView({ name: "cart" })}
+          />
         ) : (
           <Account me={me} />
         )}

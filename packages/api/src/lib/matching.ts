@@ -1,8 +1,20 @@
 import { TRPCError } from "@trpc/server";
 
-import { and, asc, eq, gte, inArray, isNull, lte, or, sql } from "@opendash/db";
+import {
+  and,
+  asc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lte,
+  notInArray,
+  or,
+  sql,
+} from "@opendash/db";
 import {
   coop,
+  coopMember,
   courierProfile,
   delivery,
   deliveryOffer,
@@ -13,6 +25,7 @@ import { straightLineMiles } from "@opendash/validators";
 import type { Db, DbOrTx, Tx } from "./db";
 import { brokeUnique } from "./errors";
 import { assignCourierLedger, moveDelivery } from "./flow";
+import { driverPaused, isSuspended, suspendedDrivers } from "./standing";
 
 /**
  * The app checks in every few seconds while it is open, with or without
@@ -91,6 +104,7 @@ export async function advanceMatching(db: Db, coopId: string) {
             courierProfile.lastSeenAt,
             new Date(now.getTime() - DRIVER_SEEN_MS),
           ),
+          notInArray(courierProfile.userId, suspendedDrivers(tx, coopId)),
         ),
       }),
       tx.query.deliveryOffer.findMany({
@@ -185,6 +199,24 @@ export async function claimDelivery(
           : "That driver is already on a delivery.",
     });
   if (await activeDelivery(tx, input.courierId)) throw alreadyBusy();
+  // Held, so the operator can't suspend them halfway through.
+  await tx
+    .select({ id: coopMember.id })
+    .from(coopMember)
+    .where(eq(coopMember.userId, input.courierId))
+    .for("share");
+  if (await isSuspended(tx, input.courierId)) {
+    if (input.actorId === input.courierId) {
+      const job = await tx.query.delivery.findFirst({
+        where: eq(delivery.id, input.deliveryId),
+      });
+      if (job) throw await driverPaused(tx, job.coopId);
+    }
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: "That driver is suspended. Reinstate them first.",
+    });
+  }
   const now = new Date();
   const job = await moveDelivery(tx, {
     deliveryId: input.deliveryId,

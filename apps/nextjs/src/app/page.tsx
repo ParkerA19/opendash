@@ -127,6 +127,8 @@ export default function HomePage() {
                       <Chip tone="amber">Too far</Chip>
                     ) : r.isOpen ? (
                       <Chip tone="green">Open</Chip>
+                    ) : r.unavailable ? (
+                      <Chip tone="amber">Unavailable</Chip>
                     ) : (
                       <Chip>Closed</Chip>
                     )}
@@ -142,7 +144,9 @@ export default function HomePage() {
                       ? `Doesn’t deliver to ${r.tooFarFrom}`
                       : r.isOpen
                         ? `About ${r.prepMinutes + 15} min · Delivery from ${formatCents(r.deliveryFromCents)}`
-                        : "Not taking orders right now"}
+                        : r.unavailable
+                          ? "Temporarily unavailable"
+                          : "Not taking orders right now"}
                   </p>
                 </Link>
               </li>

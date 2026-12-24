@@ -5,12 +5,17 @@ import { usePathname, useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { cn } from "@opendash/ui";
+import { contactText } from "@opendash/validators";
 
 import { authClient } from "~/auth/client";
 import { useTRPC } from "~/trpc/react";
 import { EXPERIENCES, setExperience, useExperience } from "./experience";
-import { NewOrderAlerts, NewOrderCount } from "./kitchen-alerts";
-import { buttonClass } from "./ui";
+import {
+  NewOrderAlerts,
+  NewOrderCount,
+  useKitchenBoard,
+} from "./kitchen-alerts";
+import { buttonClass, Notice } from "./ui";
 
 export function Logo({ href = "/" }: { href?: string }) {
   return (
@@ -145,6 +150,25 @@ export function Page({
   );
 }
 
+/** On every restaurant page while the operator has paused the restaurant. */
+function PausedByOperator({ restaurantId }: { restaurantId: string }) {
+  const paused = useKitchenBoard(restaurantId).data?.restaurant.paused;
+  if (!paused) return null;
+  return (
+    <div className="mb-6">
+      <Notice tone="amber">
+        <p className="font-semibold">
+          OpenDash has paused your restaurant. {contactText(paused)}
+        </p>
+        <p className="mt-1">
+          Customers can’t place new orders. Please finish the ones you already
+          have.
+        </p>
+      </Notice>
+    </div>
+  );
+}
+
 /** Shown in place of a page that needs a sign-in or a role the person lacks. */
 export function Gate({
   need,
@@ -195,5 +219,13 @@ export function Gate({
       </div>
     );
   }
-  return <>{children}</>;
+  const mine = me.data.roles.restaurants[0];
+  return (
+    <>
+      {need === "staff" && mine ? (
+        <PausedByOperator restaurantId={mine.id} />
+      ) : null}
+      {children}
+    </>
+  );
 }

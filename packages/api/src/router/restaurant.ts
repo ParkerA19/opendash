@@ -2,7 +2,7 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { asc, desc, eq } from "@opendash/db";
+import { and, asc, desc, eq, isNull } from "@opendash/db";
 import {
   address,
   menuCategory,
@@ -15,6 +15,7 @@ import {
 import { deliveryPriceCents, estimateTrip } from "@opendash/validators";
 
 import type { Db } from "../lib/db";
+import { canOrder } from "../lib/dishes";
 import { ratesOf } from "../lib/money";
 import { deliveryProblem, locateFor, tripFor } from "../lib/places";
 import { takingOrders } from "../lib/time";
@@ -50,6 +51,7 @@ export const restaurantRouter = {
   /** Every restaurant customers can browse, the ones that can deliver first. */
   list: publicProcedure.query(async ({ ctx }) => {
     const rows = await ctx.db.query.restaurant.findMany({
+      where: isNull(restaurant.removedAt),
       with: { coop: true, items: true, address: true },
       orderBy: asc(restaurant.name),
     });
@@ -67,6 +69,8 @@ export const restaurantRouter = {
           description: r.description,
           // Taking orders means switched on and, if hours are set, inside them.
           isOpen: takingOrders(r).open,
+          /** Paused by the operator, which is not the same as closed. */
+          unavailable: r.pausedAt != null,
           prepMinutes: r.prepMinutes,
           /** The customer's usual address, when it is too far to deliver to. */
           tooFarFrom:
@@ -81,7 +85,7 @@ export const restaurantRouter = {
           ),
           coopName: r.coop.name,
           /** Dish names, so search can find a restaurant by what it serves. */
-          dishes: r.items.map((i) => i.name),
+          dishes: r.items.filter((i) => i.isAvailable).map((i) => i.name),
         };
       })
       .sort(
@@ -96,15 +100,20 @@ export const restaurantRouter = {
     .input(z.object({ slug: z.string() }))
     .query(async ({ ctx, input }) => {
       const r = await ctx.db.query.restaurant.findFirst({
-        where: eq(restaurant.slug, input.slug),
+        where: and(
+          eq(restaurant.slug, input.slug),
+          isNull(restaurant.removedAt),
+        ),
         with: {
           coop: true,
           address: true,
           categories: {
-            orderBy: asc(menuCategory.position),
+            orderBy: [asc(menuCategory.position), asc(menuCategory.id)],
             with: {
               items: {
-                orderBy: asc(menuItem.position),
+                // Hidden dishes are left out completely.
+                where: eq(menuItem.isAvailable, true),
+                orderBy: [asc(menuItem.position), asc(menuItem.id)],
                 with: {
                   optionGroups: {
                     orderBy: asc(optionGroup.position),
@@ -125,6 +134,8 @@ export const restaurantRouter = {
         cuisine: r.cuisine,
         description: r.description,
         isOpen: taking.open,
+        /** Paused by the operator, which is not the same as closed. */
+        unavailable: r.pausedAt != null,
         /** Why it is closed and when it opens, or null while it is open. */
         closedMessage: taking.message,
         hours: r.hours ?? null,
@@ -138,28 +149,33 @@ export const restaurantRouter = {
           serviceFeeBps: r.coop.serviceFeeBps,
           passProcessingFee: r.coop.passProcessingFee,
         },
-        categories: r.categories.map((c) => ({
-          id: c.id,
-          name: c.name,
-          items: c.items.map((i) => ({
-            id: i.id,
-            name: i.name,
-            description: i.description,
-            priceCents: i.priceCents,
-            isAvailable: i.isAvailable,
-            optionGroups: i.optionGroups.map((g) => ({
-              id: g.id,
-              name: g.name,
-              minChoices: g.minChoices,
-              maxChoices: g.maxChoices,
-              options: g.options.map((o) => ({
-                id: o.id,
-                name: o.name,
-                extraCents: o.extraCents,
+        categories: r.categories
+          .filter((c) => c.items.length > 0)
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            items: c.items.map((i) => ({
+              id: i.id,
+              name: i.name,
+              description: i.description,
+              priceCents: i.priceCents,
+              /** False shows as sold out. */
+              isAvailable: canOrder(i),
+              optionGroups: i.optionGroups.map((g) => ({
+                id: g.id,
+                name: g.name,
+                minChoices: g.minChoices,
+                maxChoices: g.maxChoices,
+                options: g.options.map((o) => ({
+                  id: o.id,
+                  name: o.name,
+                  extraCents: o.extraCents,
+                  /** False shows as sold out. */
+                  isAvailable: o.isAvailable,
+                })),
               })),
             })),
           })),
-        })),
       };
     }),
 } satisfies TRPCRouterRecord;

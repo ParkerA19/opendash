@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { formatCents, ORDER_STATUS_LABEL } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
+import { OrderAgain } from "~/components/order-again";
 import { Chip, Empty } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
@@ -21,10 +22,13 @@ function Orders() {
         ) : orders.data?.length ? (
           <ul className="flex flex-col divide-y rounded-xl border">
             {orders.data.map((o) => (
-              <li key={o.id}>
+              <li
+                key={o.id}
+                className="flex flex-wrap items-center justify-end"
+              >
                 <Link
                   href={`/orders/${o.id}`}
-                  className="hover:bg-muted flex items-center gap-4 px-5 py-4"
+                  className="hover:bg-muted flex w-full items-center gap-4 px-5 py-4 sm:w-auto sm:flex-1"
                 >
                   <div className="flex-1">
                     <p className="font-semibold">{o.restaurantName}</p>
@@ -52,6 +56,15 @@ function Orders() {
                     {formatCents(o.totalCents)}
                   </span>
                 </Link>
+                {o.canOrderAgain ? (
+                  <div className="px-5 pb-4 sm:py-4 sm:pl-0">
+                    <OrderAgain
+                      orderId={o.id}
+                      orderNumber={o.number}
+                      size="sm"
+                    />
+                  </div>
+                ) : null}
               </li>
             ))}
           </ul>

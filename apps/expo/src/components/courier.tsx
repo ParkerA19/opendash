@@ -12,10 +12,12 @@ import {
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import {
+  contactText,
   countdown,
   DOOR_WAIT_MINUTES,
   errorText,
   formatCents,
+  ratingText,
   VEHICLE_LABEL,
 } from "@opendash/validators";
 
@@ -327,25 +329,41 @@ function Deliveries({ home }: { home: Home }) {
         />
       ) : null}
 
-      <Card className="flex-row items-center justify-between">
-        <View className="flex-1 gap-0.5">
-          <Text className="text-foreground text-lg font-bold">
-            {online ? "You’re online" : "You’re offline"}
+      {home.paused ? (
+        <Card className="gap-1">
+          <Text
+            accessibilityRole="header"
+            className="text-foreground text-lg font-bold"
+          >
+            Your account is paused
           </Text>
-          <Muted>
-            {online
-              ? "Deliveries are offered to you one at a time."
-              : "Go online to be offered deliveries."}
+          <Body>{contactText(home.paused)}</Body>
+          <Muted className="text-base">
+            You won’t be offered deliveries for now. What you earned is still
+            under Earnings.
           </Muted>
-        </View>
-        <Switch
-          accessibilityLabel="Online"
-          value={online}
-          disabled={setOnline.isPending}
-          onValueChange={(next) => setOnline.mutate({ online: next })}
-          trackColor={{ true: colors.green, false: colors.line }}
-        />
-      </Card>
+        </Card>
+      ) : (
+        <Card className="flex-row items-center justify-between">
+          <View className="flex-1 gap-0.5">
+            <Text className="text-foreground text-lg font-bold">
+              {online ? "You’re online" : "You’re offline"}
+            </Text>
+            <Muted>
+              {online
+                ? "Deliveries are offered to you one at a time."
+                : "Go online to be offered deliveries."}
+            </Muted>
+          </View>
+          <Switch
+            accessibilityLabel="Online"
+            value={online}
+            disabled={setOnline.isPending}
+            onValueChange={(next) => setOnline.mutate({ online: next })}
+            trackColor={{ true: colors.green, false: colors.line }}
+          />
+        </Card>
+      )}
 
       <View className="bg-accent flex-row rounded-2xl p-4">
         <View className="flex-1">
@@ -362,7 +380,7 @@ function Deliveries({ home }: { home: Home }) {
         </View>
       </View>
 
-      {!online ? (
+      {home.paused ? null : !online ? (
         <Card className="items-center border-dashed py-8">
           <Muted className="text-center text-base">
             You won’t be offered deliveries while you’re offline.
@@ -931,6 +949,13 @@ function Earnings() {
         <Row label="Tips" value={formatCents(t.tipCents)} />
         <Row label="Deliveries" value={String(t.deliveries)} />
       </View>
+      <Card className="gap-0.5">
+        <Text className="text-foreground text-lg font-bold">
+          What customers think
+        </Text>
+        <Body className="font-semibold">{ratingText(e.rating)}</Body>
+        <Muted>From your last 100 deliveries. It never affects your pay.</Muted>
+      </Card>
 
       <Text className="text-foreground mt-2 text-xl font-bold">
         Pay statement
@@ -1286,7 +1311,16 @@ export function CourierApp({ me }: { me: Me }) {
             )}
           </View>
         ) : job ? (
-          <ActiveDelivery job={job} onChat={() => setChatting(true)} />
+          <>
+            {home.data.paused ? (
+              <View className="px-5 pb-4">
+                <Notice>
+                  {`Your account is paused. Please finish this delivery as usual. You won’t get new ones after it. ${contactText(home.data.paused)}`}
+                </Notice>
+              </View>
+            ) : null}
+            <ActiveDelivery job={job} onChat={() => setChatting(true)} />
+          </>
         ) : (
           <>
             {missed ? (

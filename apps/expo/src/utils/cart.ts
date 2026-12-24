@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import {
+  cartLineKey,
   MAX_QUANTITY,
   newCheckoutKey,
   repriceLines,
@@ -67,7 +68,7 @@ export function useCart(owner: string) {
             note: "",
             lines: [],
           };
-    const key = [line.menuItemId, ...[...line.optionIds].sort()].join("|");
+    const key = cartLineKey(line.menuItemId, line.optionIds);
     const existing = base.lines.find((l) => l.key === key);
     write(owner, {
       ...base,
@@ -128,6 +129,8 @@ export function useCart(owner: string) {
     reprice,
     checkoutKey,
     clear: () => write(owner, null),
+    /** Puts a whole new cart in place of the old one. */
+    replace: (next: Cart) => write(owner, next),
     subtotalCents: lines.reduce(
       (sum, l) => sum + l.unitPriceCents * l.quantity,
       0,

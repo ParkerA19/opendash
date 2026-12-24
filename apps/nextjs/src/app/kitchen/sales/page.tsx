@@ -8,6 +8,8 @@ import {
   formatCents,
   ORDER_STATUS_LABEL,
   PROBLEM_KIND_LABEL,
+  ratingText,
+  THUMB_LABEL,
 } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
@@ -139,6 +141,27 @@ function Sales({ restaurantId }: { restaurantId: string }) {
             ))}
           </tbody>
         </table>
+      </Card>
+
+      <Card className="mt-6">
+        <h2 className="text-lg font-bold">What customers think of the food</h2>
+        <p className="mt-1 font-semibold">{ratingText(s.rating)}</p>
+        <p className="text-muted-foreground text-sm">
+          From your last 100 delivered orders.
+        </p>
+        {s.ratingNotes.length > 0 ? (
+          <ul className="mt-3 flex flex-col divide-y border-t">
+            {s.ratingNotes.map((n) => (
+              <li key={n.id} className="py-3 text-sm">
+                <p>“{n.note}”</p>
+                <p className="text-muted-foreground mt-0.5 text-xs">
+                  {n.thumb ? THUMB_LABEL[n.thumb] : ""} · Order #{n.orderNumber}{" "}
+                  · {shortDay(n.at)}
+                </p>
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </Card>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">

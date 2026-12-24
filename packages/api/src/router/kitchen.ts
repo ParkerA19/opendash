@@ -20,16 +20,21 @@ import {
 } from "@opendash/db/schema";
 import {
   AddressInput,
+  DISH_STATES,
   KITCHEN_CANCEL_REASONS,
   MenuItemInput,
   MORE_MINUTES,
 } from "@opendash/validators";
 
+import type { Tx } from "../lib/db";
 import { requireStaff } from "../lib/access";
+import { dishState, dishValues, outOfChoices } from "../lib/dishes";
 import { moveOrder, refundAndClose } from "../lib/flow";
 import { advanceMatching } from "../lib/matching";
 import { relocate, requireCityZip, spotOf } from "../lib/places";
 import { describeProblem } from "../lib/problems";
+import { foodNotes, foodRatings } from "../lib/ratings";
+import { operatorContact } from "../lib/standing";
 import { sweepUnanswered } from "../lib/tick";
 import { dayLabel, nextOpening, openNow, startOfDay } from "../lib/time";
 import { roleProcedure } from "../trpc";
@@ -61,6 +66,34 @@ function belowZero(name: string) {
     code: "BAD_REQUEST",
     message: `With these choices ${name} could cost less than $0. Raise its price or make the discounts smaller.`,
   });
+}
+
+/** Holds a restaurant's menu, so two people can't rearrange it at once. */
+async function lockMenu(tx: Tx, restaurantId: string) {
+  await tx
+    .select({ id: restaurant.id })
+    .from(restaurant)
+    .where(eq(restaurant.id, restaurantId))
+    .for("update");
+}
+
+/** The list with one entry a place earlier or later. Null if it is missing. */
+function moved(ids: string[], id: string, direction: "up" | "down") {
+  const from = ids.indexOf(id);
+  if (from < 0) return null;
+  const to = from + (direction === "up" ? -1 : 1);
+  const next = [...ids];
+  const other = next[to];
+  // Already first or last: nothing to do.
+  if (other === undefined) return next;
+  next[to] = id;
+  next[from] = other;
+  return next;
+}
+
+/** The place after the last one in a list. */
+function nextPosition(rows: { position: number }[]) {
+  return Math.max(-1, ...rows.map((r) => r.position)) + 1;
 }
 
 /** Everything restaurant staff do: the orders board and the menu editor. */
@@ -100,6 +133,8 @@ export const kitchenRouter = {
           name: r.name,
           /** The kitchen's own switch. Customers also need it to be within hours. */
           isOpen: r.isOpen,
+          /** Set while the operator has paused it, with how to get in touch. */
+          paused: r.pausedAt ? await operatorContact(ctx.db, r.coopId) : null,
           outsideHours: openNow(r.hours) === false,
           /** When the hours start next, such as "tomorrow at 11:00 am". */
           opensNext: nextOpening(r.hours),
@@ -415,10 +450,10 @@ export const kitchenRouter = {
       requireStaff(ctx.roles, input.restaurantId);
       const categories = await ctx.db.query.menuCategory.findMany({
         where: eq(menuCategory.restaurantId, input.restaurantId),
-        orderBy: asc(menuCategory.position),
+        orderBy: [asc(menuCategory.position), asc(menuCategory.id)],
         with: {
           items: {
-            orderBy: asc(menuItem.position),
+            orderBy: [asc(menuItem.position), asc(menuItem.id)],
             with: { optionGroups: { with: { options: true } } },
           },
         },
@@ -431,7 +466,9 @@ export const kitchenRouter = {
           name: i.name,
           description: i.description,
           priceCents: i.priceCents,
-          isAvailable: i.isAvailable,
+          state: dishState(i),
+          /** A required choice has run out, so nobody can order this dish. */
+          outOfChoices: outOfChoices(i),
           optionSummary: i.optionGroups
             .map((g) => `${g.name} (${g.options.length})`)
             .join(", "),
@@ -448,6 +485,7 @@ export const kitchenRouter = {
                   id: o.id,
                   name: o.name,
                   extraCents: o.extraCents,
+                  isAvailable: o.isAvailable,
                 })),
             })),
         })),
@@ -471,10 +509,114 @@ export const kitchenRouter = {
         .values({
           restaurantId: input.restaurantId,
           name: input.name,
-          position: existing.length,
+          position: nextPosition(existing),
         })
         .returning();
       return { id: created?.id };
+    }),
+
+  renameCategory: roleProcedure
+    .input(
+      z.object({
+        restaurantId: z.uuid(),
+        categoryId: z.uuid(),
+        name: z.string().trim().min(1).max(40),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      const [renamed] = await ctx.db
+        .update(menuCategory)
+        .set({ name: input.name })
+        .where(
+          and(
+            eq(menuCategory.id, input.categoryId),
+            eq(menuCategory.restaurantId, input.restaurantId),
+          ),
+        )
+        .returning();
+      if (!renamed) throw new TRPCError({ code: "NOT_FOUND" });
+      return { ok: true };
+    }),
+
+  /**
+   * Deletes a section. One that still has dishes needs another section for
+   * them to move to, so no dish is ever deleted by accident.
+   */
+  deleteCategory: roleProcedure
+    .input(
+      z.object({
+        restaurantId: z.uuid(),
+        categoryId: z.uuid(),
+        moveItemsTo: z.uuid().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      await ctx.db.transaction(async (tx) => {
+        await lockMenu(tx, input.restaurantId);
+        const sections = await tx.query.menuCategory.findMany({
+          where: eq(menuCategory.restaurantId, input.restaurantId),
+          with: {
+            items: { orderBy: [asc(menuItem.position), asc(menuItem.id)] },
+          },
+        });
+        const section = sections.find((c) => c.id === input.categoryId);
+        if (!section) throw new TRPCError({ code: "NOT_FOUND" });
+        if (section.items.length > 0) {
+          const target = sections.find(
+            (c) => c.id === input.moveItemsTo && c.id !== section.id,
+          );
+          if (!target) {
+            throw new TRPCError({
+              code: "PRECONDITION_FAILED",
+              message: `${section.name} still has dishes. Move them to another section first.`,
+            });
+          }
+          const start = nextPosition(target.items);
+          for (const [i, item] of section.items.entries()) {
+            await tx
+              .update(menuItem)
+              .set({ categoryId: target.id, position: start + i })
+              .where(eq(menuItem.id, item.id));
+          }
+        }
+        await tx.delete(menuCategory).where(eq(menuCategory.id, section.id));
+      });
+      return { ok: true };
+    }),
+
+  /** Moves a section one place up or down. */
+  moveCategory: roleProcedure
+    .input(
+      z.object({
+        restaurantId: z.uuid(),
+        categoryId: z.uuid(),
+        direction: z.enum(["up", "down"]),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      await ctx.db.transaction(async (tx) => {
+        await lockMenu(tx, input.restaurantId);
+        const sections = await tx.query.menuCategory.findMany({
+          where: eq(menuCategory.restaurantId, input.restaurantId),
+          orderBy: [asc(menuCategory.position), asc(menuCategory.id)],
+        });
+        const next = moved(
+          sections.map((c) => c.id),
+          input.categoryId,
+          input.direction,
+        );
+        if (!next) throw new TRPCError({ code: "NOT_FOUND" });
+        for (const [position, id] of next.entries()) {
+          await tx
+            .update(menuCategory)
+            .set({ position })
+            .where(eq(menuCategory.id, id));
+        }
+      });
+      return { ok: true };
     }),
 
   saveItem: roleProcedure
@@ -495,9 +637,11 @@ export const kitchenRouter = {
         name: input.name,
         description: input.description ?? null,
         priceCents: input.priceCents,
+        // Left as it is when the form doesn't say.
         isAvailable: input.isAvailable,
       };
       if (input.id) {
+        const inSection = category.items.some((i) => i.id === input.id);
         const groups = await ctx.db.query.optionGroup.findMany({
           where: eq(optionGroup.menuItemId, input.id),
           with: { options: true },
@@ -507,7 +651,11 @@ export const kitchenRouter = {
         }
         await ctx.db
           .update(menuItem)
-          .set(values)
+          .set({
+            ...values,
+            // A dish that changes section goes to the end of the new one.
+            ...(inSection ? {} : { position: nextPosition(category.items) }),
+          })
           .where(
             and(
               eq(menuItem.id, input.id),
@@ -521,31 +669,115 @@ export const kitchenRouter = {
         .values({
           ...values,
           restaurantId: input.restaurantId,
-          position: category.items.length,
+          position: nextPosition(category.items),
         })
         .returning();
       return { id: created?.id };
     }),
 
-  setItemAvailable: roleProcedure
+  /** Available, sold out until the next day starts, or hidden. */
+  setItemState: roleProcedure
     .input(
       z.object({
         restaurantId: z.uuid(),
         itemId: z.uuid(),
-        isAvailable: z.boolean(),
+        state: z.enum(DISH_STATES),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       requireStaff(ctx.roles, input.restaurantId);
       await ctx.db
         .update(menuItem)
-        .set({ isAvailable: input.isAvailable })
+        .set(dishValues(input.state))
         .where(
           and(
             eq(menuItem.id, input.itemId),
             eq(menuItem.restaurantId, input.restaurantId),
           ),
         );
+      return { ok: true };
+    }),
+
+  /** Moves a dish one place up or down within its section. */
+  moveItem: roleProcedure
+    .input(
+      z.object({
+        restaurantId: z.uuid(),
+        itemId: z.uuid(),
+        direction: z.enum(["up", "down"]),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      await ctx.db.transaction(async (tx) => {
+        await lockMenu(tx, input.restaurantId);
+        const item = await tx.query.menuItem.findFirst({
+          where: and(
+            eq(menuItem.id, input.itemId),
+            eq(menuItem.restaurantId, input.restaurantId),
+          ),
+        });
+        if (!item) throw new TRPCError({ code: "NOT_FOUND" });
+        const items = await tx.query.menuItem.findMany({
+          where: eq(menuItem.categoryId, item.categoryId),
+          orderBy: [asc(menuItem.position), asc(menuItem.id)],
+        });
+        const next = moved(
+          items.map((i) => i.id),
+          item.id,
+          input.direction,
+        );
+        for (const [position, id] of (next ?? []).entries()) {
+          await tx
+            .update(menuItem)
+            .set({ position })
+            .where(eq(menuItem.id, id));
+        }
+      });
+      return { ok: true };
+    }),
+
+  /** Deletes a dish for good. Past orders keep its name and price. */
+  deleteItem: roleProcedure
+    .input(z.object({ restaurantId: z.uuid(), itemId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      await ctx.db
+        .delete(menuItem)
+        .where(
+          and(
+            eq(menuItem.id, input.itemId),
+            eq(menuItem.restaurantId, input.restaurantId),
+          ),
+        );
+      return { ok: true };
+    }),
+
+  /** Marks one choice, such as "Avocado", sold out or back. */
+  setOptionAvailable: roleProcedure
+    .input(
+      z.object({
+        restaurantId: z.uuid(),
+        optionId: z.uuid(),
+        isAvailable: z.boolean(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireStaff(ctx.roles, input.restaurantId);
+      const found = await ctx.db.query.option.findFirst({
+        where: eq(option.id, input.optionId),
+        with: { group: { with: { menuItem: true } } },
+      });
+      if (found?.group.menuItem.restaurantId !== input.restaurantId) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "That choice was just changed. Refresh and try again.",
+        });
+      }
+      await ctx.db
+        .update(option)
+        .set({ isAvailable: input.isAvailable })
+        .where(eq(option.id, found.id));
       return { ok: true };
     }),
 
@@ -566,6 +798,8 @@ export const kitchenRouter = {
                   z.object({
                     name: z.string().trim().min(1).max(40),
                     extraCents: z.number().int().min(-10000).max(10000),
+                    /** False is sold out. */
+                    isAvailable: z.boolean().default(true),
                   }),
                 )
                 .min(1)
@@ -620,6 +854,7 @@ export const kitchenRouter = {
               optionGroupId: group.id,
               name: o.name,
               extraCents: o.extraCents,
+              isAvailable: o.isAvailable,
               position: oi,
             })),
           );
@@ -865,7 +1100,14 @@ export const kitchenRouter = {
           dishes.set(i.name, d);
         }
       }
+      const [ratings, notes] = await Promise.all([
+        foodRatings(ctx.db, [input.restaurantId]),
+        foodNotes(ctx.db, input.restaurantId),
+      ]);
       return {
+        /** Thumbs for the food over the last 100 delivered orders. */
+        rating: ratings.get(input.restaurantId) ?? { up: 0, down: 0 },
+        ratingNotes: notes,
         today: total(startOfDay()),
         week: total(startOfDay(6)),
         month: total(since),

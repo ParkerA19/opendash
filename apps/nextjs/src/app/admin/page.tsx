@@ -17,18 +17,14 @@ import {
 import { AdminTabs } from "~/components/admin-tabs";
 import { useTabTitle } from "~/components/alerts";
 import { Gate, Page } from "~/components/header";
-import { TripMap } from "~/components/trip-map";
+import { isLive, ManageOrder } from "~/components/manage-order";
 import {
   Button,
   buttonClass,
   Card,
   Chip,
   Empty,
-  Field,
-  Input,
-  inputClass,
   minutesSince,
-  Modal,
   Notice,
   timeOf,
   useNow,
@@ -36,164 +32,6 @@ import {
 import { useTRPC } from "~/trpc/react";
 
 type Row = RouterOutputs["admin"]["overview"]["orders"][number];
-const LIVE = ["placed", "accepted", "ready", "picked_up"];
-
-function Manage({ order, onClose }: { order: Row; onClose: () => void }) {
-  const trpc = useTRPC();
-  const queryClient = useQueryClient();
-  const setup = useQuery(trpc.admin.setup.queryOptions());
-  const done = async () => {
-    await queryClient.invalidateQueries({ queryKey: trpc.admin.pathKey() });
-    onClose();
-  };
-  const assign = useMutation(
-    trpc.admin.assignCourier.mutationOptions({ onSuccess: done }),
-  );
-  const cancel = useMutation(
-    trpc.admin.cancelOrder.mutationOptions({ onSuccess: done }),
-  );
-  const [courier, setCourier] = useState("");
-  const [reason, setReason] = useState("");
-  const free = setup.data?.couriers.filter((c) => !c.activeOrderNumber) ?? [];
-  const canAssign =
-    order.delivery &&
-    (order.delivery.status === "open" || order.delivery.status === "claimed");
-  const delivered = useMutation(
-    trpc.admin.markDelivered.mutationOptions({ onSuccess: done }),
-  );
-  const fail = useMutation(
-    trpc.admin.failDelivery.mutationOptions({ onSuccess: done }),
-  );
-  const pickedUp = order.status === "picked_up";
-  const driver = order.delivery?.courierName ?? "The driver";
-  const error = assign.error ?? cancel.error ?? delivered.error ?? fail.error;
-  const stops = [
-    { ...order.pickup, letter: "R" },
-    { ...order.dropoff, letter: "H" },
-  ].flatMap(({ lat, lng, letter }) =>
-    lat != null && lng != null ? [{ lat, lng, letter }] : [],
-  );
-
-  return (
-    <Modal title={`Order #${order.number}`} onClose={onClose}>
-      <div className="flex flex-col gap-6">
-        <p className="text-muted-foreground text-sm">
-          {order.restaurantName} to {order.customerName} ·{" "}
-          {formatCents(order.totalCents)}
-        </p>
-        {error ? <Notice tone="red">{errorText(error)}</Notice> : null}
-        {stops.length === 2 ? (
-          <TripMap
-            stops={stops}
-            label={`Map with ${order.restaurantName}, marked R, and ${order.customerName}’s address, marked H.`}
-            approximate={order.pickup.approximate || order.dropoff.approximate}
-          />
-        ) : null}
-
-        {canAssign && order.delivery ? (
-          <form
-            className="flex flex-col gap-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (order.delivery) {
-                assign.mutate({
-                  deliveryId: order.delivery.id,
-                  courierUserId: courier,
-                });
-              }
-            }}
-          >
-            <Field
-              label={
-                order.delivery.courierName
-                  ? "Give to another driver"
-                  : "Assign a driver"
-              }
-              hint="Only drivers who are not on a delivery are listed."
-            >
-              <select
-                required
-                className={inputClass}
-                value={courier}
-                onChange={(e) => setCourier(e.target.value)}
-              >
-                <option value="">Choose a driver</option>
-                {free.map((c) => (
-                  <option key={c.userId} value={c.userId}>
-                    {c.name} ({c.online ? "online" : "offline"})
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Button type="submit" disabled={assign.isPending || !courier}>
-              Assign
-            </Button>
-          </form>
-        ) : null}
-
-        {pickedUp ? (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm">
-              {driver} has the food
-              {order.delivery?.courierPhone
-                ? `. Their number is ${order.delivery.courierPhone}`
-                : ""}
-              . If it arrived but they couldn’t mark it, do it for them. The
-              customer is then charged and {driver} is paid as usual.
-            </p>
-            <Button
-              disabled={delivered.isPending}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    `Mark order #${order.number} as delivered? The customer’s card is charged.`,
-                  )
-                )
-                  delivered.mutate({ orderId: order.id });
-              }}
-            >
-              Mark delivered
-            </Button>
-          </div>
-        ) : null}
-
-        <form
-          className="flex flex-col gap-3 border-t pt-5"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (pickedUp) fail.mutate({ orderId: order.id, reason });
-            else cancel.mutate({ orderId: order.id, reason });
-          }}
-        >
-          <Field
-            label={pickedUp ? "The food won’t arrive" : "Cancel and refund"}
-            hint={
-              pickedUp
-                ? "The customer is refunded in full and sees this reason. OpenDash still pays the driver for the trip and the restaurant for the food."
-                : "The customer is refunded in full and sees this reason."
-            }
-          >
-            <Input
-              required
-              minLength={2}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Reason"
-            />
-          </Field>
-          <Button
-            type="submit"
-            variant="danger"
-            disabled={cancel.isPending || fail.isPending}
-          >
-            {pickedUp ? "Mark as not delivered" : "Cancel order"} and refund{" "}
-            {formatCents(order.totalCents)}
-          </Button>
-        </form>
-      </div>
-    </Modal>
-  );
-}
 
 /** One order that went wrong after pickup, and what to do about it. */
 function Trouble({ order: o, onManage }: { order: Row; onManage: () => void }) {
@@ -238,7 +76,7 @@ function Trouble({ order: o, onManage }: { order: Row; onManage: () => void }) {
       <div className="min-w-64 flex-1">
         <p className="font-semibold">
           <Link
-            href={`/orders/${o.id}`}
+            href={`/admin/orders/${o.id}`}
             className="underline-offset-2 hover:underline"
           >
             #{o.number}
@@ -376,7 +214,12 @@ function Overview() {
         </div>
       ) : null}
 
-      <h2 className="mt-8 mb-3 text-xl font-bold">Last 24 hours</h2>
+      <div className="mt-8 mb-3 flex flex-wrap items-baseline justify-between gap-3">
+        <h2 className="text-xl font-bold">Last 24 hours</h2>
+        <Link href="/admin/orders" className="text-primary text-sm font-medium">
+          Search all orders
+        </Link>
+      </div>
       {orders.length === 0 ? (
         <Empty title="No orders yet today">
           Orders appear here the moment a customer pays.
@@ -403,7 +246,7 @@ function Overview() {
             </thead>
             <tbody className="divide-y">
               {orders.map((o) => {
-                const live = LIVE.includes(o.status);
+                const live = isLive(o.status);
                 const waiting =
                   o.delivery?.status === "open"
                     ? minutesSince(o.delivery.openSince)
@@ -415,7 +258,7 @@ function Overview() {
                   >
                     <td className="px-4 py-3 whitespace-nowrap">
                       <Link
-                        href={`/orders/${o.id}`}
+                        href={`/admin/orders/${o.id}`}
                         className="font-semibold underline-offset-2 hover:underline"
                       >
                         #{o.number}
@@ -481,7 +324,7 @@ function Overview() {
         </div>
       )}
       {managing ? (
-        <Manage order={managing} onClose={() => setManaging(null)} />
+        <ManageOrder order={managing} onClose={() => setManaging(null)} />
       ) : null}
     </>
   );

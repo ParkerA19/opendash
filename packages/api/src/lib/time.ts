@@ -60,6 +60,12 @@ export function startOfDay(daysAgo = 0, at: Date = new Date()): Date {
   return new Date(midnight - offsetAt(guess));
 }
 
+/** Midnight in the launch city at the start of a date such as "2026-12-24". */
+export function startOfDate(date: string, daysLater = 0): Date {
+  // Five in the afternoon UTC is around noon in New York all year round.
+  return startOfDay(-daysLater, new Date(`${date}T17:00:00Z`));
+}
+
 /**
  * A date to label a day with. It is noon rather than midnight, so a phone set
  * to another US time zone still shows the same day.
@@ -134,13 +140,28 @@ export function nextOpening(
 
 /**
  * Whether a restaurant takes orders at this moment, and the sentence a
- * customer reads when it does not. It has to be switched on and, if hours are
- * set, inside them.
+ * customer reads when it does not. It has to be switched on, not paused by the
+ * operator and, if hours are set, inside them.
  */
 export function takingOrders(
-  r: { name: string; isOpen: boolean; hours: Hours },
+  r: {
+    name: string;
+    isOpen: boolean;
+    hours: Hours;
+    pausedAt: Date | null;
+    removedAt: Date | null;
+  },
   at: Date = new Date(),
 ): { open: true; message: null } | { open: false; message: string } {
+  if (r.removedAt) {
+    return { open: false, message: `${r.name} is no longer on OpenDash.` };
+  }
+  if (r.pausedAt) {
+    return {
+      open: false,
+      message: `Temporarily unavailable. ${r.name} can’t take orders right now.`,
+    };
+  }
   if (!r.isOpen) {
     return {
       open: false,

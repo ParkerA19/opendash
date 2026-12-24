@@ -18,7 +18,9 @@ import {
 
 import { useNewIds, useTabTitle } from "~/components/alerts";
 import { Gate, Page } from "~/components/header";
+import { OrderAgain } from "~/components/order-again";
 import { ProblemReports, ReportProblem } from "~/components/order-problems";
+import { RateOrder } from "~/components/rate-order";
 import { TripMap } from "~/components/trip-map";
 import {
   Button,
@@ -341,6 +343,11 @@ function OrderView({ id }: { id: string }) {
               Ready for pickup around {timeOf(o.estimatedReadyAt)}.
             </p>
           ) : null}
+          {o.canOrderAgain ? (
+            <div className="mt-3">
+              <OrderAgain orderId={o.id} />
+            </div>
+          ) : null}
         </div>
 
         {o.delivery?.doorWait ? (
@@ -439,12 +446,6 @@ function OrderView({ id }: { id: string }) {
               the hold of {formatCents(t.holdCents)} on your card was released.
               There is nothing you need to do.
             </p>
-            <Link
-              href={`/r/${o.restaurant.slug}`}
-              className="mt-2 inline-block font-semibold underline"
-            >
-              Order again from {o.restaurant.name}
-            </Link>
           </Notice>
         ) : stopped ? (
           <Notice tone="red">
@@ -518,6 +519,7 @@ function OrderView({ id }: { id: string }) {
           />
         ) : null}
 
+        <RateOrder key={o.id} order={o} onReport={() => setReporting(true)} />
         <ProblemReports problems={o.problems} />
         {o.canReportProblem ? (
           <Card className="flex flex-wrap items-center justify-between gap-3">

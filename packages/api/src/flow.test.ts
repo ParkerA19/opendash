@@ -1478,3 +1478,523 @@ void test("typed tips and errors read as plain sentences", () => {
 test.after(() => {
   setTimeout(() => process.exit(0), 50);
 });
+
+// ------------------------------------------------- What the operator manages
+
+/** Nobody driving and nothing under way for Sam. */
+async function samFree() {
+  await everyoneOffline();
+  await db
+    .update(delivery)
+    .set({ status: "failed" })
+    .where(
+      and(
+        eq(delivery.courierId, "seed-courier"),
+        inArray(delivery.status, ["claimed", "picked_up"]),
+      ),
+    );
+}
+
+const suspendSam = (suspended: boolean) =>
+  admin.admin.setDriverSuspended({ userId: "seed-courier", suspended });
+
+/** A new restaurant with one dish, its owner, and a free-standing menu. */
+async function newRestaurant(name: string) {
+  const owner = await newPerson(`${name} Owner`);
+  const { id, slug } = await admin.admin.addRestaurant({
+    name,
+    address: {
+      line1: "188 Bedford Ave",
+      city: "Brooklyn",
+      state: "NY",
+      postalCode: "11211",
+    },
+    staffEmail: owner.email,
+  });
+  await owner.api.me.get();
+  const restaurantId = id;
+  await owner.api.kitchen.setOpen({ restaurantId, isOpen: true });
+  const section = await owner.api.kitchen.addCategory({
+    restaurantId,
+    name: "Mains",
+  });
+  assert.ok(section.id);
+  const addDish = async (dish: string, categoryId = section.id ?? "") => {
+    const saved = await owner.api.kitchen.saveItem({
+      restaurantId,
+      categoryId,
+      name: dish,
+      priceCents: 1200,
+    });
+    assert.ok(saved.id);
+    return saved.id;
+  };
+  const buy = (menuItemId: string, optionIds: string[] = [], quantity = 1) =>
+    customer.order.place({
+      ...anyTotal(),
+      restaurantId,
+      lines: [{ menuItemId, quantity, optionIds }],
+      dropoff,
+      tipCents: 0,
+      name: "Dana Rivera",
+      phone: "555-0104",
+    });
+  return { restaurantId, slug, api: owner.api, section, addDish, buy };
+}
+
+void test("a suspended driver gets no offers and can't go online", async () => {
+  await samFree();
+  await sam.courier.setOnline({ online: true });
+  await suspendSam(true);
+  try {
+    let home = await sam.courier.home();
+    assert.equal(home.state, "offline");
+    assert.ok(home.paused);
+    assert.equal(home.offer, null);
+    assert.deepEqual(home.open, []);
+    await assert.rejects(
+      sam.courier.setOnline({ online: true }),
+      /Your account is paused\. Contact OpenDash/,
+    );
+
+    // Even if they were still marked as available, nothing is offered.
+    await db
+      .update(courierProfile)
+      .set({ state: "available", lastSeenAt: new Date() })
+      .where(eq(courierProfile.userId, "seed-courier"));
+    const { placed } = await placeOrder();
+    await staff.kitchen.accept({ orderId: placed.id, readyInMinutes: 5 });
+    const [job] = await db
+      .update(delivery)
+      .set({ openToAllAt: new Date(Date.now() - 1000), matchFrom: new Date(0) })
+      .where(eq(delivery.orderId, placed.id))
+      .returning();
+    assert.ok(job);
+    await runTick(db);
+    const offers = await db.query.deliveryOffer.findMany({
+      where: eq(deliveryOffer.deliveryId, job.id),
+    });
+    assert.equal(offers.length, 0);
+    home = await sam.courier.home();
+    assert.equal(home.offer, null);
+    await assert.rejects(
+      sam.courier.claim({ deliveryId: job.id }),
+      /Your account is paused/,
+    );
+    await assert.rejects(
+      admin.admin.assignCourier({
+        deliveryId: job.id,
+        courierUserId: "seed-courier",
+      }),
+      /suspended/,
+    );
+    // They can still see what they earned.
+    assert.ok((await sam.courier.earnings()).month);
+    await admin.admin.cancelOrder({ orderId: placed.id, reason: "Test over" });
+  } finally {
+    await suspendSam(false);
+  }
+  await sam.courier.setOnline({ online: true });
+  assert.equal((await sam.courier.home()).state, "available");
+});
+
+void test("a driver suspended mid-delivery finishes it and then goes offline", async () => {
+  const { deliveryId, orderId } = await withSam();
+  await suspendSam(true);
+  try {
+    const row = (await admin.admin.setup()).couriers.find(
+      (c) => c.userId === "seed-courier",
+    );
+    assert.equal(row?.suspended, true);
+    assert.equal(row.activeOrderId, orderId);
+    await sam.courier.markDelivered({ deliveryId });
+    assert.equal(
+      (await customer.order.byId({ id: orderId })).status,
+      "delivered",
+    );
+    assert.equal((await sam.courier.home()).state, "offline");
+  } finally {
+    await suspendSam(false);
+  }
+});
+
+void test("a paused restaurant refuses orders until it is unpaused", async () => {
+  const place = await newRestaurant("Pause Cafe");
+  const dish = await place.addDish("Soup");
+  const pause = (paused: boolean) =>
+    admin.admin.setRestaurantPaused({
+      restaurantId: place.restaurantId,
+      paused,
+    });
+  await pause(true);
+  await assert.rejects(place.buy(dish), /Temporarily unavailable/);
+  const seen = await nobody.restaurant.bySlug({ slug: place.slug });
+  assert.equal(seen.isOpen, false);
+  assert.equal(seen.unavailable, true);
+  // The kitchen's own switch does not undo it.
+  await place.api.kitchen.setOpen({
+    restaurantId: place.restaurantId,
+    isOpen: true,
+  });
+  await assert.rejects(place.buy(dish), /Temporarily unavailable/);
+  const board = await place.api.kitchen.board({
+    restaurantId: place.restaurantId,
+  });
+  assert.ok(board.restaurant.paused);
+  await pause(false);
+  assert.ok((await place.buy(dish)).id);
+});
+
+void test("a restaurant with open orders can't be removed, and its records stay", async () => {
+  const place = await newRestaurant("Remove Cafe");
+  const dish = await place.addDish("Stew");
+  const placed = await place.buy(dish);
+  const remove = () =>
+    admin.admin.removeRestaurant({ restaurantId: place.restaurantId });
+  await assert.rejects(remove(), /still has 1 open order/);
+  await admin.admin.cancelOrder({ orderId: placed.id, reason: "Test over" });
+  await assert.rejects(
+    staff.admin.removeRestaurant({ restaurantId: place.restaurantId }),
+    /Only the operator/,
+  );
+  await remove();
+  await assert.rejects(nobody.restaurant.bySlug({ slug: place.slug }));
+  assert.ok(
+    !(await nobody.restaurant.list()).some((r) => r.id === place.restaurantId),
+  );
+  await assert.rejects(place.buy(dish), /no longer on OpenDash/);
+  assert.equal((await place.api.me.get())?.roles.restaurants.length, 0);
+  // The order is still there for the customer and the operator.
+  assert.equal(
+    (await customer.order.byId({ id: placed.id })).canOrderAgain,
+    false,
+  );
+  await assert.rejects(
+    customer.order.again({ id: placed.id }),
+    /no longer on OpenDash/,
+  );
+  const found = await admin.admin.orders({
+    restaurantId: place.restaurantId,
+    search: `#${placed.number}`,
+  });
+  assert.equal(found.total, 1);
+});
+
+void test("invites can be taken back, and operators added and removed", async () => {
+  const late = await newPerson("Late Driver");
+  await admin.admin.inviteCourier({ email: late.email, vehicle: "bike" });
+  const waiting = async () =>
+    (await admin.admin.setup()).courierInvites.find(
+      (i) => i.email === late.email,
+    );
+  const sent = await waiting();
+  assert.ok(sent);
+  assert.equal(
+    (await admin.admin.renewInvite({ inviteId: sent.id })).email,
+    late.email,
+  );
+  await admin.admin.revokeInvite({ inviteId: sent.id });
+  assert.equal(await waiting(), undefined);
+  assert.equal((await late.api.me.get())?.roles.courier, null);
+  await assert.rejects(
+    admin.admin.revokeInvite({ inviteId: sent.id }),
+    /already used or taken back/,
+  );
+
+  const second = await newPerson("Second Operator");
+  await assert.rejects(second.api.admin.setup(), /Only the operator/);
+  await admin.admin.inviteOperator({ email: second.email });
+  await assert.rejects(
+    admin.admin.inviteOperator({ email: second.email }),
+    /already has an invite/,
+  );
+  assert.equal((await second.api.me.get())?.roles.adminOf.length, 1);
+  await assert.rejects(
+    admin.admin.removeOperator({ userId: "seed-admin" }),
+    /remove yourself/,
+  );
+  await admin.admin.removeOperator({ userId: second.id });
+  await assert.rejects(second.api.admin.setup(), /Only the operator/);
+});
+
+void test("all orders can be searched and filtered, and one opened in full", async () => {
+  const { placed } = await placeOrder();
+  const ids = async (input: Parameters<typeof admin.admin.orders>[0]) =>
+    (await admin.admin.orders(input)).orders.map((o) => o.id);
+  assert.deepEqual(await ids({ search: String(placed.number) }), [placed.id]);
+  assert.ok((await ids({ search: "dana@open" })).includes(placed.id));
+  assert.ok((await ids({ search: "rivera" })).includes(placed.id));
+  assert.deepEqual(await ids({ search: "100%_nobody" }), []);
+  assert.ok((await ids({ status: "placed" })).includes(placed.id));
+  assert.ok(!(await ids({ status: "delivered" })).includes(placed.id));
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/New_York",
+  }).format(new Date());
+  assert.ok((await ids({ from: today, to: today })).includes(placed.id));
+  assert.ok(!(await ids({ to: "2020-01-01" })).includes(placed.id));
+  const full = await admin.admin.order({ id: placed.id });
+  assert.equal(full.row.number, placed.number);
+  assert.equal(full.customerEmail, "dana@opendash.test");
+  assert.ok(full.events.length > 0);
+  await assert.rejects(staff.admin.orders({}), /Only the operator/);
+  await assert.rejects(
+    staff.admin.order({ id: placed.id }),
+    /Only the operator/,
+  );
+  await admin.admin.cancelOrder({ orderId: placed.id, reason: "Test over" });
+});
+
+// --------------------------------------------------- Menu, again and ratings
+
+void test("a sold-out choice or dish is refused, and hidden dishes disappear", async () => {
+  const place = await newRestaurant("Choice Cafe");
+  const { restaurantId, api } = place;
+  const toast = await place.addDish("Toast");
+  await api.kitchen.saveOptions({
+    restaurantId,
+    itemId: toast,
+    groups: [
+      {
+        name: "Topping",
+        minChoices: 1,
+        maxChoices: 1,
+        options: [
+          { name: "Avocado", extraCents: 200 },
+          { name: "Butter", extraCents: 0 },
+        ],
+      },
+    ],
+  });
+  const dish = async () =>
+    (await nobody.restaurant.bySlug({ slug: place.slug })).categories
+      .flatMap((c) => c.items)
+      .find((i) => i.id === toast);
+  const choice = async (name: string) => {
+    const found = (await dish())?.optionGroups[0]?.options.find(
+      (o) => o.name === name,
+    );
+    assert.ok(found);
+    return found;
+  };
+  const set = async (name: string, isAvailable: boolean) =>
+    api.kitchen.setOptionAvailable({
+      restaurantId,
+      optionId: (await choice(name)).id,
+      isAvailable,
+    });
+  const avocado = await choice("Avocado");
+  await assert.rejects(
+    staff.kitchen.setOptionAvailable({
+      restaurantId,
+      optionId: avocado.id,
+      isAvailable: false,
+    }),
+    /don't manage/,
+  );
+  await set("Avocado", false);
+  assert.equal((await choice("Avocado")).isAvailable, false);
+  await assert.rejects(
+    place.buy(toast, [avocado.id]),
+    /Avocado just sold out\. Remove Toast/,
+  );
+  assert.ok((await place.buy(toast, [(await choice("Butter")).id])).id);
+  // With no required choice left, the dish itself is sold out.
+  await set("Butter", false);
+  assert.equal((await dish())?.isAvailable, false);
+  await set("Butter", true);
+
+  const setState = (state: "available" | "sold_out_today" | "hidden") =>
+    api.kitchen.setItemState({ restaurantId, itemId: toast, state });
+  const butter = (await choice("Butter")).id;
+  await setState("sold_out_today");
+  assert.equal((await dish())?.isAvailable, false);
+  await assert.rejects(place.buy(toast, [butter]), /just sold out/);
+  // It ends at the next midnight in New York, without anyone doing anything.
+  const row = await db.query.menuItem.findFirst({
+    where: eq(menuItem.id, toast),
+  });
+  assert.deepEqual(row?.soldOutUntil, startOfDay(-1));
+  await db
+    .update(menuItem)
+    .set({ soldOutUntil: new Date(Date.now() - 1000) })
+    .where(eq(menuItem.id, toast));
+  assert.equal((await dish())?.isAvailable, true);
+  await setState("hidden");
+  assert.equal(await dish(), undefined);
+  await assert.rejects(place.buy(toast, [butter]), /not on the menu right now/);
+});
+
+void test("sections and dishes can be renamed, reordered, moved and deleted", async () => {
+  const place = await newRestaurant("Section Cafe");
+  const { restaurantId, api } = place;
+  const [one, two] = [await place.addDish("One"), await place.addDish("Two")];
+  const mains = place.section.id ?? "";
+  const { id: sides = "" } = await api.kitchen.addCategory({
+    restaurantId,
+    name: "Sides",
+  });
+  const shape = async () =>
+    (await api.kitchen.menu({ restaurantId })).map((c) => [
+      c.name,
+      ...c.items.map((i) => i.name),
+    ]);
+  await api.kitchen.moveItem({ restaurantId, itemId: two, direction: "up" });
+  await api.kitchen.moveCategory({
+    restaurantId,
+    categoryId: sides,
+    direction: "up",
+  });
+  // Already at the top, so this changes nothing.
+  await api.kitchen.moveCategory({
+    restaurantId,
+    categoryId: sides,
+    direction: "up",
+  });
+  await api.kitchen.renameCategory({
+    restaurantId,
+    categoryId: sides,
+    name: "Extras",
+  });
+  assert.deepEqual(await shape(), [["Extras"], ["Mains", "Two", "One"]]);
+  await assert.rejects(
+    api.kitchen.deleteCategory({ restaurantId, categoryId: mains }),
+    /still has dishes/,
+  );
+  await api.kitchen.deleteCategory({
+    restaurantId,
+    categoryId: mains,
+    moveItemsTo: sides,
+  });
+  assert.deepEqual(await shape(), [["Extras", "Two", "One"]]);
+  const placed = await place.buy(one);
+  await api.kitchen.deleteItem({ restaurantId, itemId: one });
+  assert.deepEqual(await shape(), [["Extras", "Two"]]);
+  const past = await customer.order.byId({ id: placed.id });
+  assert.equal(past.items[0]?.name, "One");
+});
+
+void test("order again uses today's prices and says what was left out", async () => {
+  const place = await newRestaurant("Again Cafe");
+  const { restaurantId, api, section } = place;
+  const names = ["Kept", "Sold", "Gone", "Bowl"] as const;
+  const dishes = [];
+  for (const name of names) dishes.push(await place.addDish(name));
+  const [kept = "", sold = "", gone = "", bowl = ""] = dishes;
+  await api.kitchen.saveOptions({
+    restaurantId,
+    itemId: bowl,
+    groups: [
+      {
+        name: "Extras",
+        minChoices: 0,
+        maxChoices: 2,
+        options: [
+          { name: "Avocado", extraCents: 200 },
+          { name: "Egg", extraCents: 150 },
+        ],
+      },
+    ],
+  });
+  const extras = async () =>
+    (await api.kitchen.menu({ restaurantId }))
+      .flatMap((c) => c.items)
+      .find((i) => i.id === bowl)?.optionGroups[0]?.options ?? [];
+  const placed = await customer.order.place({
+    ...anyTotal(),
+    restaurantId,
+    lines: [
+      { menuItemId: kept, quantity: 2, optionIds: [] },
+      { menuItemId: sold, quantity: 1, optionIds: [] },
+      { menuItemId: gone, quantity: 1, optionIds: [] },
+      {
+        menuItemId: bowl,
+        quantity: 1,
+        optionIds: (await extras()).map((o) => o.id),
+      },
+    ],
+    dropoff,
+    tipCents: 0,
+    name: "Dana Rivera",
+    phone: "555-0104",
+  });
+  await api.kitchen.saveItem({
+    id: kept,
+    restaurantId,
+    categoryId: section.id ?? "",
+    name: "Kept",
+    priceCents: 1500,
+  });
+  await api.kitchen.setItemState({
+    restaurantId,
+    itemId: sold,
+    state: "sold_out_today",
+  });
+  await api.kitchen.deleteItem({ restaurantId, itemId: gone });
+  const avocado = (await extras()).find((o) => o.name === "Avocado");
+  assert.ok(avocado);
+  await api.kitchen.setOptionAvailable({
+    restaurantId,
+    optionId: avocado.id,
+    isAvailable: false,
+  });
+  await api.kitchen.setOpen({ restaurantId, isOpen: false });
+
+  const again = await customer.order.again({ id: placed.id });
+  assert.deepEqual(
+    again.lines.map((l) => [l.name, l.quantity, l.unitPriceCents]).sort(),
+    [
+      ["Bowl", 1, 1350],
+      ["Kept", 2, 1500],
+    ],
+  );
+  assert.deepEqual([...again.notes].sort(), [
+    "Bowl was added without Avocado, which is sold out.",
+    "Gone is no longer on the menu and was left out.",
+    "Sold is sold out today and was left out.",
+  ]);
+  assert.match(again.closedMessage ?? "", /not taking orders/);
+  // Only for the person who ordered it.
+  await assert.rejects(alex.order.again({ id: placed.id }));
+});
+
+void test("only the customer can rate, after delivery and within 48 hours", async () => {
+  const { orderId, deliveryId, restaurantId } = await withSam();
+  const rate = (
+    from: typeof customer,
+    input: { thumb: "up" | "down"; note?: string },
+    about: "food" | "delivery" = "food",
+  ) => from.order.rate({ orderId, about, ...input });
+  await assert.rejects(rate(customer, { thumb: "up" }), /once it is delivered/);
+  await sam.courier.markDelivered({ deliveryId });
+  await assert.rejects(rate(sam, { thumb: "up" }));
+  await assert.rejects(rate(staff, { thumb: "up" }));
+
+  const before = {
+    food: (await staff.kitchen.sales({ restaurantId })).rating,
+    driver: (await sam.courier.earnings()).rating,
+  };
+  await rate(customer, { thumb: "up", note: "Lovely" });
+  await rate(customer, { thumb: "up" }, "delivery");
+  // Changing the answer replaces it, and leaves the note alone.
+  await rate(customer, { thumb: "down" });
+  const mine = await customer.order.byId({ id: orderId });
+  assert.deepEqual(mine.rating, {
+    food: "down",
+    foodNote: "Lovely",
+    delivery: "up",
+    deliveryNote: null,
+  });
+  assert.equal((await sam.order.byId({ id: orderId })).rating, null);
+  const sales = await staff.kitchen.sales({ restaurantId });
+  assert.equal(sales.rating.down, before.food.down + 1);
+  assert.equal(sales.rating.up, before.food.up);
+  assert.equal(sales.ratingNotes[0]?.note, "Lovely");
+  assert.equal((await sam.courier.earnings()).rating.up, before.driver.up + 1);
+
+  await db
+    .update(delivery)
+    .set({ deliveredAt: new Date(Date.now() - 49 * 60 * 60 * 1000) })
+    .where(eq(delivery.id, deliveryId));
+  await assert.rejects(rate(customer, { thumb: "up" }), /48 hours/);
+  assert.equal((await customer.order.byId({ id: orderId })).canRate, false);
+});

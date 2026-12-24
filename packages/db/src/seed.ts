@@ -43,7 +43,7 @@ function person(id: string, name: string, email: string, phone: string) {
 
 async function main() {
   await db.execute(sql`
-    truncate table message, delivery_offer, ledger_entry, payment, order_event, delivery,
+    truncate table order_rating, message, delivery_offer, ledger_entry, payment, order_event, delivery,
       order_item_option, order_item, "order", "option", option_group,
       menu_item, menu_category, invite, restaurant_staff, restaurant,
       address, courier_profile, coop_member, coop,
@@ -74,6 +74,8 @@ async function main() {
       name: "OpenDash Brooklyn",
       slug: "brooklyn",
       city: "Brooklyn",
+      contactPhone: "555-0100",
+      contactEmail: "admin@opendash.test",
     })
     .returning();
   if (!coop) throw new Error("coop not created");
@@ -142,7 +144,7 @@ async function main() {
         name: string;
         description?: string;
         priceCents: number;
-        isAvailable?: boolean;
+        soldOutToday?: boolean;
         groups?: {
           name: string;
           min: number;
@@ -207,7 +209,9 @@ async function main() {
             name: item.name,
             description: item.description,
             priceCents: item.priceCents,
-            isAvailable: item.isAvailable ?? true,
+            soldOutUntil: item.soldOutToday
+              ? new Date(Date.now() + 24 * 60 * 60 * 1000)
+              : null,
             position: ii,
           })
           .returning();
@@ -267,7 +271,7 @@ async function main() {
             name: "Fish taco",
             description: "Beer-battered cod, cabbage, crema",
             priceCents: 500,
-            isAvailable: false,
+            soldOutToday: true,
           },
         ],
       },
@@ -496,6 +500,7 @@ async function main() {
     courierId?: string;
     /** Something the customer reported, still waiting for an answer. */
     missing?: { item: string; note: string };
+    rating?: Omit<typeof s.orderRating.$inferInsert, "orderId">;
   }) {
     const r = input.restaurant;
     const c = customers[input.customer];
@@ -616,6 +621,9 @@ async function main() {
         items: [{ orderItemId: row.id, quantity: 1 }],
         note,
       });
+    }
+    if (input.rating) {
+      await db.insert(s.orderRating).values({ orderId: o.id, ...input.rating });
     }
     await db.insert(s.payment).values({
       orderId: o.id,
@@ -768,6 +776,11 @@ async function main() {
     stage: "delivered",
     placedAgo: 5 * day + 90,
     courierId: sam,
+    rating: {
+      food: "up",
+      foodNote: "Best carnitas in the neighborhood.",
+      delivery: "up",
+    },
   });
   await addOrder({
     restaurant: noodleBar,
@@ -801,6 +814,11 @@ async function main() {
     stage: "delivered",
     placedAgo: day + 60,
     courierId: sam,
+    rating: {
+      food: "down",
+      foodNote: "The chips were stale.",
+      delivery: "up",
+    },
   });
   await addOrder({
     restaurant: noodleBar,
@@ -810,6 +828,7 @@ async function main() {
     stage: "delivered",
     placedAgo: day + 20,
     courierId: alex,
+    rating: { food: "up", delivery: "down", deliveryNote: "Arrived cold." },
   });
   // Earlier today.
   await addOrder({

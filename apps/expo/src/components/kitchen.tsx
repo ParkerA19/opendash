@@ -14,12 +14,15 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 
 import type { KitchenCancelReason } from "@opendash/validators";
 import {
+  contactText,
   errorText,
   formatCents,
   KITCHEN_CANCEL_REASONS,
   MORE_MINUTES,
   ORDER_STATUS_LABEL,
   PROBLEM_KIND_LABEL,
+  ratingText,
+  THUMB_LABEL,
 } from "@opendash/validators";
 
 import type { Spot, TypedAddress } from "~/utils/address";
@@ -32,10 +35,11 @@ import {
   useNewIds,
   useRepeat,
 } from "~/utils/alerts";
-import { queryClient, trpc } from "~/utils/api";
+import { trpc } from "~/utils/api";
 import { AccountEnd, ProfileCard } from "./account";
 import { AddressQuestion, useAddressCheck } from "./address-check";
 import { Header, Tabs } from "./header";
+import { Menu, refreshKitchen } from "./kitchen-menu";
 import { ProblemChip, problemItems } from "./report-problem";
 import { SoundCard } from "./sound-card";
 import {
@@ -64,16 +68,10 @@ import {
 type Me = NonNullable<RouterOutputs["me"]["get"]>;
 type Board = RouterOutputs["kitchen"]["board"];
 type BoardOrder = Board["orders"][number];
-type MenuData = RouterOutputs["kitchen"]["menu"];
-type MenuRow = MenuData[number]["items"][number];
 type Profile = RouterOutputs["kitchen"]["profile"];
 
 const READY_IN = [10, 20, 30, 45];
 const REJECT_REASONS = ["Too busy right now", "Out of an item", "Closing soon"];
-
-function refreshKitchen() {
-  return queryClient.invalidateQueries({ queryKey: trpc.kitchen.pathKey() });
-}
 
 const mutationDefaults = {
   onSuccess: refreshKitchen,
@@ -396,33 +394,35 @@ function Orders({
           onPress={onSeen}
         />
       ) : null}
-      <Card className="flex-row items-center justify-between">
-        <View className="flex-1 gap-0.5">
-          <Text className="text-foreground text-lg font-bold">
-            {!restaurant.isOpen
-              ? "Paused"
-              : restaurant.outsideHours
-                ? "Closed for now"
-                : "Taking orders"}
-          </Text>
-          <Muted>
-            {!restaurant.isOpen
-              ? "Customers see you as closed."
-              : restaurant.outsideHours
-                ? `You are outside your opening hours, so customers see you as closed.${restaurant.opensNext ? ` You start taking orders again ${restaurant.opensNext}.` : ""} Change your hours under More.`
-                : "Customers can order from you now."}
-          </Muted>
-        </View>
-        <Switch
-          accessibilityLabel="Taking orders"
-          value={restaurant.isOpen}
-          disabled={setOpen.isPending}
-          onValueChange={(isOpen) =>
-            setOpen.mutate({ restaurantId: restaurant.id, isOpen })
-          }
-          trackColor={{ true: colors.green, false: colors.line }}
-        />
-      </Card>
+      {restaurant.paused ? null : (
+        <Card className="flex-row items-center justify-between">
+          <View className="flex-1 gap-0.5">
+            <Text className="text-foreground text-lg font-bold">
+              {!restaurant.isOpen
+                ? "Paused"
+                : restaurant.outsideHours
+                  ? "Closed for now"
+                  : "Taking orders"}
+            </Text>
+            <Muted>
+              {!restaurant.isOpen
+                ? "Customers see you as closed."
+                : restaurant.outsideHours
+                  ? `You are outside your opening hours, so customers see you as closed.${restaurant.opensNext ? ` You start taking orders again ${restaurant.opensNext}.` : ""} Change your hours under More.`
+                  : "Customers can order from you now."}
+            </Muted>
+          </View>
+          <Switch
+            accessibilityLabel="Taking orders"
+            value={restaurant.isOpen}
+            disabled={setOpen.isPending}
+            onValueChange={(isOpen) =>
+              setOpen.mutate({ restaurantId: restaurant.id, isOpen })
+            }
+            trackColor={{ true: colors.green, false: colors.line }}
+          />
+        </Card>
+      )}
 
       {orders.length === 0 ? (
         <Card className="items-center border-dashed py-8">
@@ -450,163 +450,6 @@ function Orders({
           ) : null,
         )
       )}
-    </ScrollView>
-  );
-}
-
-/** Changes a dish's name, price and description, or adds a new dish. */
-function ItemSheet({
-  restaurantId,
-  categoryId,
-  item,
-  onClose,
-}: {
-  restaurantId: string;
-  categoryId: string;
-  item: MenuRow | null;
-  onClose: () => void;
-}) {
-  const [name, setName] = useState(item?.name ?? "");
-  const [description, setDescription] = useState(item?.description ?? "");
-  const [price, setPrice] = useState(
-    item ? (item.priceCents / 100).toFixed(2) : "",
-  );
-  const save = useMutation(
-    trpc.kitchen.saveItem.mutationOptions({
-      onSuccess: () => {
-        void refreshKitchen();
-        onClose();
-      },
-    }),
-  );
-  const priceCents = Math.round(Number(price) * 100);
-  const ok = name.trim().length > 0 && price !== "" && priceCents >= 0;
-  return (
-    <Sheet onClose={onClose}>
-      <View style={{ gap: 12, padding: 20 }}>
-        <Text style={{ fontSize: 22, fontWeight: "700", color: colors.ink }}>
-          {item ? "Edit dish" : "Add a dish"}
-        </Text>
-        <Field label="Name" value={name} onChangeText={setName} />
-        <Field
-          label="Description"
-          value={description}
-          onChangeText={setDescription}
-          maxLength={240}
-        />
-        <Field
-          label="Price in dollars"
-          value={price}
-          onChangeText={setPrice}
-          keyboardType="decimal-pad"
-          placeholder="0.00"
-        />
-        {item?.optionSummary ? (
-          <Text style={{ fontSize: 14, color: colors.muted }}>
-            Choices: {item.optionSummary}. Edit choices on the website.
-          </Text>
-        ) : null}
-        {save.error ? (
-          <Text
-            accessibilityRole="alert"
-            style={{ color: "#B3261E", fontSize: 16 }}
-          >
-            {errorText(save.error)}
-          </Text>
-        ) : null}
-        <Button
-          label="Save dish"
-          busy={save.isPending}
-          disabled={!ok}
-          onPress={() =>
-            save.mutate({
-              id: item?.id,
-              restaurantId,
-              categoryId,
-              name: name.trim(),
-              description: description.trim() || undefined,
-              priceCents,
-              isAvailable: item?.isAvailable ?? true,
-            })
-          }
-        />
-      </View>
-    </Sheet>
-  );
-}
-
-function Menu({ restaurantId }: { restaurantId: string }) {
-  const menu = useQuery(trpc.kitchen.menu.queryOptions({ restaurantId }));
-  const setAvailable = useMutation(
-    trpc.kitchen.setItemAvailable.mutationOptions(mutationDefaults),
-  );
-  const [editing, setEditing] = useState<{
-    categoryId: string;
-    item: MenuRow | null;
-  } | null>(null);
-  if (menu.isLoading) return <Spinner />;
-  return (
-    <ScrollView contentContainerStyle={scrollContent}>
-      <Muted className="text-base">
-        Switch a dish off when you run out. Tap a dish to change its name or
-        price.
-      </Muted>
-      {(menu.data ?? []).map((c) => (
-        <View key={c.id} className="gap-2">
-          <Text className="text-foreground text-xl font-bold">{c.name}</Text>
-          <Card className="gap-0 py-1">
-            {c.items.map((item, i) => (
-              <View
-                key={item.id}
-                className={
-                  (i > 0 ? "border-border border-t " : "") +
-                  "flex-row items-center gap-3 py-3"
-                }
-              >
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Edit ${item.name}`}
-                  onPress={() => setEditing({ categoryId: c.id, item })}
-                  className="flex-1 active:opacity-70"
-                >
-                  <Body className="font-semibold">{item.name}</Body>
-                  <Muted>
-                    {formatCents(item.priceCents)}
-                    {item.isAvailable ? "" : " · Sold out"}
-                    {item.optionSummary ? " · Has choices" : ""}
-                  </Muted>
-                </Pressable>
-                <Switch
-                  accessibilityLabel={`${item.name} available`}
-                  value={item.isAvailable}
-                  onValueChange={(isAvailable) =>
-                    setAvailable.mutate({
-                      restaurantId,
-                      itemId: item.id,
-                      isAvailable,
-                    })
-                  }
-                  trackColor={{ true: colors.green, false: colors.line }}
-                />
-              </View>
-            ))}
-            <Button
-              label={`Add a dish to ${c.name}`}
-              variant="quiet"
-              className="h-11"
-              onPress={() => setEditing({ categoryId: c.id, item: null })}
-            />
-          </Card>
-        </View>
-      ))}
-      {editing ? (
-        <ItemSheet
-          restaurantId={restaurantId}
-          categoryId={editing.categoryId}
-          item={editing.item}
-          onClose={() => setEditing(null)}
-        />
-      ) : null}
     </ScrollView>
   );
 }
@@ -698,6 +541,23 @@ function Sales({ restaurantId }: { restaurantId: string }) {
           <Muted>{dayOf(s.days[0]?.day)}</Muted>
           <Muted>Today</Muted>
         </View>
+      </Card>
+
+      <Card className="gap-2">
+        <Text className="text-foreground text-lg font-bold">
+          What customers think of the food
+        </Text>
+        <Body className="font-semibold">{ratingText(s.rating)}</Body>
+        <Muted>From your last 100 delivered orders.</Muted>
+        {s.ratingNotes.map((n) => (
+          <View key={n.id} className="border-border gap-0.5 border-t pt-2">
+            <Body>“{n.note}”</Body>
+            <Muted>
+              {n.thumb ? `${THUMB_LABEL[n.thumb]} · ` : ""}Order #
+              {n.orderNumber} · {dayOf(n.at)}
+            </Muted>
+          </View>
+        ))}
       </Card>
 
       <Text className="text-foreground mt-2 text-xl font-bold">Top dishes</Text>
@@ -1238,6 +1098,13 @@ export function KitchenApp({
             label={`${newOrders} · See ${waiting === 1 ? "it" : "them"}`}
             onPress={() => openTab("orders")}
           />
+        </View>
+      ) : null}
+      {board.data?.restaurant.paused ? (
+        <View className="px-5 pb-4">
+          <Notice>
+            {`OpenDash has paused your restaurant. ${contactText(board.data.restaurant.paused)} Customers can’t place new orders. Please finish the ones you already have.`}
+          </Notice>
         </View>
       ) : null}
       <View className="flex-1">

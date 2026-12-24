@@ -2,16 +2,34 @@ import type { TRPCRouterRecord } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 
-import { and, asc, desc, eq, gte, inArray, isNull } from "@opendash/db";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  ilike,
+  inArray,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+} from "@opendash/db";
 import {
   address,
   coop,
   coopMember,
   courierProfile,
   delivery,
+  deliveryOffer,
   invite,
   ledgerEntry,
+  message,
   order,
+  ORDER_STATUSES,
+  orderEvent,
   orderProblem,
   restaurant,
   user,
@@ -30,11 +48,19 @@ import {
   refundAndClose,
   refundPart,
 } from "../lib/flow";
-import { advanceMatching, claimDelivery, isOnline } from "../lib/matching";
+import {
+  activeDelivery,
+  advanceMatching,
+  claimDelivery,
+  isOnline,
+} from "../lib/matching";
 import { FINAL_STATUSES } from "../lib/money";
 import { locate, requireCityZip, spotOf } from "../lib/places";
 import { describeProblem } from "../lib/problems";
+import { driverRatings, foodRatings } from "../lib/ratings";
+import { freeDriver } from "../lib/standing";
 import { sweepUnanswered } from "../lib/tick";
+import { startOfDate } from "../lib/time";
 import { roleProcedure } from "../trpc";
 
 function slugify(name: string) {
@@ -58,6 +84,88 @@ function troubleWith(d: typeof delivery.$inferSelect | null) {
     ? ("late" as const)
     : null;
 }
+
+type CoopRow = typeof coop.$inferSelect;
+type OrderWithDelivery = typeof order.$inferSelect & {
+  restaurant: typeof restaurant.$inferSelect & {
+    address: typeof address.$inferSelect;
+  };
+  delivery:
+    | (typeof delivery.$inferSelect & {
+        courier: typeof user.$inferSelect | null;
+      })
+    | null;
+};
+
+/** The restaurant has taken too long to accept or turn an order down. */
+function isUnanswered(o: typeof order.$inferSelect, settings: CoopRow) {
+  return (
+    o.status === "placed" &&
+    o.placedAt != null &&
+    Date.now() - o.placedAt.getTime() >= settings.restaurantNoticeSeconds * 1000
+  );
+}
+
+/** One order as the operator sees and manages it, live or long ago. */
+function rowOf(o: OrderWithDelivery, settings: CoopRow) {
+  return {
+    id: o.id,
+    number: o.number,
+    status: o.status,
+    restaurantName: o.restaurant.name,
+    restaurantPhone: o.restaurant.phone,
+    unanswered: isUnanswered(o, settings),
+    /** Something is wrong after pickup. These go at the top. */
+    trouble: troubleWith(o.delivery),
+    customerName: o.customerName,
+    customerPhone: o.customerPhone,
+    placedAt: o.placedAt,
+    totalCents: o.totalCents,
+    /** Where it goes from and to, for the map. */
+    pickup: spotOf(o.restaurant.address),
+    dropoff: {
+      lat: o.dropoffLat,
+      lng: o.dropoffLng,
+      approximate: o.dropoffApproximate,
+    },
+    delivery: o.delivery
+      ? {
+          id: o.delivery.id,
+          status: o.delivery.status,
+          courierName: o.delivery.courier?.name ?? null,
+          courierPhone: o.delivery.courier?.phone ?? null,
+          pickedUpAt: o.delivery.pickedUpAt,
+          failReason: o.delivery.failReason,
+          /** What the driver is still paid after a failed delivery. */
+          payCents: o.delivery.courierPayCents,
+          doorWaitUntil: o.delivery.doorWaitStartedAt
+            ? doorWaitUntil(o.delivery.doorWaitStartedAt)
+            : null,
+          openSince: o.delivery.createdAt,
+        }
+      : null,
+  };
+}
+
+/** Orders a restaurant or driver is still working on. */
+const OPEN_STATUSES = ["placed", "accepted", "ready", "picked_up"] as const;
+
+function inviteUsed() {
+  return new TRPCError({
+    code: "NOT_FOUND",
+    message: "That invite was already used or taken back.",
+  });
+}
+
+/** Orders shown at a time in the "All orders" view. */
+const PAGE_SIZE = 25;
+
+/** Text typed by a person, safe inside a "contains" search. */
+function contains(text: string) {
+  return `%${text.replace(/[\\%_]/g, "\\$&")}%`;
+}
+
+const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date.");
 
 /** The delivery of one of this operator's orders. */
 async function deliveryOf(db: Db, coopId: string, orderId: string) {
@@ -151,69 +259,31 @@ export const adminRouter = {
       ["placed", "accepted", "ready", "picked_up"].includes(o.status),
     );
     if (!settings) throw new TRPCError({ code: "NOT_FOUND" });
-    const unanswered = (o: (typeof orders)[number]) =>
-      o.status === "placed" &&
-      o.placedAt != null &&
-      Date.now() - o.placedAt.getTime() >=
-        settings.restaurantNoticeSeconds * 1000;
     return {
       counts: {
         inProgress: inProgress.length,
         couriersOnline: couriers.filter(isOnline).length,
-        unanswered: orders.filter(unanswered).length,
+        unanswered: orders.filter((o) => isUnanswered(o, settings)).length,
         unclaimed: inProgress.filter((o) => o.delivery?.status === "open")
           .length,
         openProblems,
       },
-      orders: orders.map((o) => ({
-        id: o.id,
-        number: o.number,
-        status: o.status,
-        restaurantName: o.restaurant.name,
-        restaurantPhone: o.restaurant.phone,
-        /** The restaurant has taken too long to accept or turn it down. */
-        unanswered: unanswered(o),
-        /** Something is wrong after pickup. These go at the top. */
-        trouble: troubleWith(o.delivery),
-        customerName: o.customerName,
-        customerPhone: o.customerPhone,
-        placedAt: o.placedAt,
-        totalCents: o.totalCents,
-        /** Where it goes from and to, for the map. */
-        pickup: spotOf(o.restaurant.address),
-        dropoff: {
-          lat: o.dropoffLat,
-          lng: o.dropoffLng,
-          approximate: o.dropoffApproximate,
-        },
-        delivery: o.delivery
-          ? {
-              id: o.delivery.id,
-              status: o.delivery.status,
-              courierName: o.delivery.courier?.name ?? null,
-              courierPhone: o.delivery.courier?.phone ?? null,
-              pickedUpAt: o.delivery.pickedUpAt,
-              failReason: o.delivery.failReason,
-              /** What the driver is still paid after a failed delivery. */
-              payCents: o.delivery.courierPayCents,
-              doorWaitUntil: o.delivery.doorWaitStartedAt
-                ? doorWaitUntil(o.delivery.doorWaitStartedAt)
-                : null,
-              openSince: o.delivery.createdAt,
-            }
-          : null,
-      })),
+      orders: orders.map((o) => rowOf(o, settings)),
     };
   }),
 
   /** Fees, restaurants and couriers for the Setup page. */
   setup: roleProcedure.query(async ({ ctx }) => {
     const coopId = requireAdminCoop(ctx.roles);
-    const [c, restaurants, couriers, courierInvites, activeJobs] =
+    const me = ctx.session.user.id;
+    const [c, restaurants, couriers, invites, activeJobs, members, done, open] =
       await Promise.all([
         ctx.db.query.coop.findFirst({ where: eq(coop.id, coopId) }),
         ctx.db.query.restaurant.findMany({
-          where: eq(restaurant.coopId, coopId),
+          where: and(
+            eq(restaurant.coopId, coopId),
+            isNull(restaurant.removedAt),
+          ),
           orderBy: restaurant.name,
           with: {
             staff: { with: { user: true } },
@@ -227,9 +297,10 @@ export const adminRouter = {
         ctx.db.query.invite.findMany({
           where: and(
             eq(invite.coopId, coopId),
-            eq(invite.role, "courier"),
+            inArray(invite.role, ["courier", "admin"]),
             isNull(invite.acceptedAt),
           ),
+          orderBy: asc(invite.createdAt),
         }),
         ctx.db.query.delivery.findMany({
           where: and(
@@ -238,7 +309,44 @@ export const adminRouter = {
           ),
           with: { order: true },
         }),
+        ctx.db.query.coopMember.findMany({
+          where: eq(coopMember.coopId, coopId),
+          orderBy: asc(coopMember.createdAt),
+          with: { user: true },
+        }),
+        ctx.db
+          .select({ id: delivery.courierId, count: count() })
+          .from(delivery)
+          .where(
+            and(eq(delivery.coopId, coopId), eq(delivery.status, "delivered")),
+          )
+          .groupBy(delivery.courierId),
+        ctx.db
+          .select({ id: order.restaurantId, count: count() })
+          .from(order)
+          .where(
+            and(
+              eq(order.coopId, coopId),
+              inArray(order.status, [...OPEN_STATUSES]),
+            ),
+          )
+          .groupBy(order.restaurantId),
       ]);
+    const [foodTallies, driverTallies] = await Promise.all([
+      foodRatings(
+        ctx.db,
+        restaurants.map((r) => r.id),
+      ),
+      driverRatings(
+        ctx.db,
+        couriers.map((p) => p.userId),
+      ),
+    ]);
+    const describe = (i: (typeof invites)[number]) => ({
+      id: i.id,
+      email: i.email,
+      sentAt: i.createdAt,
+    });
     if (!c) throw new TRPCError({ code: "NOT_FOUND" });
     return {
       coop: {
@@ -262,6 +370,8 @@ export const adminRouter = {
         dispatchLeadMinutes: c.dispatchLeadMinutes,
         cookAfterMatch: c.cookAfterMatch,
         cancellationPayCents: c.cancellationPayCents,
+        contactPhone: c.contactPhone,
+        contactEmail: c.contactEmail,
       },
       restaurants: restaurants.map((r) => ({
         id: r.id,
@@ -269,7 +379,11 @@ export const adminRouter = {
         slug: r.slug,
         isOpen: r.isOpen,
         staffEmails: r.staff.map((s) => s.user.email),
-        pendingInvites: r.invites.map((i) => i.email),
+        pendingInvites: r.invites.map(describe),
+        paused: r.pausedAt != null,
+        /** Orders still being made or delivered. It can't be removed before. */
+        openOrders: open.find((x) => x.id === r.id)?.count ?? 0,
+        rating: foodTallies.get(r.id) ?? { up: 0, down: 0 },
       })),
       couriers: couriers.map((p) => {
         const job = activeJobs.find((j) => j.courierId === p.userId);
@@ -278,14 +392,31 @@ export const adminRouter = {
           name: p.user.name || p.user.email,
           vehicle: p.vehicle,
           online: isOnline(p),
+          suspended: members.some(
+            (m) =>
+              m.userId === p.userId &&
+              m.role === "courier" &&
+              m.status === "suspended",
+          ),
+          lastSeenAt: p.lastSeenAt,
+          delivered: done.find((x) => x.id === p.userId)?.count ?? 0,
           activeOrderNumber: job?.order?.number ?? null,
+          activeOrderId: job?.orderId ?? null,
+          rating: driverTallies.get(p.userId) ?? { up: 0, down: 0 },
         };
       }),
-      courierInvites: courierInvites.map((i) => ({
-        id: i.id,
-        email: i.email,
-        vehicle: i.vehicle,
-      })),
+      courierInvites: invites
+        .filter((i) => i.role === "courier")
+        .map((i) => ({ ...describe(i), vehicle: i.vehicle })),
+      operators: members
+        .filter((m) => m.role === "admin" && m.status === "active")
+        .map((m) => ({
+          userId: m.userId,
+          name: m.user.name || m.user.email,
+          email: m.user.email,
+          isMe: m.userId === me,
+        })),
+      operatorInvites: invites.filter((i) => i.role === "admin").map(describe),
     };
   }),
 
@@ -309,6 +440,8 @@ export const adminRouter = {
         dispatchLeadMinutes: z.number().int().min(0).max(60),
         cookAfterMatch: z.boolean(),
         cancellationPayCents: z.number().int().min(0).max(5000),
+        contactPhone: z.string().trim().max(20).nullable(),
+        contactEmail: z.email().nullable(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -383,6 +516,431 @@ export const adminRouter = {
       return { ok: true };
     }),
 
+  /**
+   * Suspends a driver or lets them drive again. They go offline and get no
+   * more deliveries. One they are on now they can still finish, and they keep
+   * seeing what they earned.
+   */
+  setDriverSuspended: roleProcedure
+    .input(z.object({ userId: z.string(), suspended: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      await ctx.db.transaction(async (tx) => {
+        const [member] = await tx
+          .update(coopMember)
+          .set({ status: input.suspended ? "suspended" : "active" })
+          .where(
+            and(
+              eq(coopMember.userId, input.userId),
+              eq(coopMember.coopId, coopId),
+              eq(coopMember.role, "courier"),
+            ),
+          )
+          .returning();
+        if (!member) throw new TRPCError({ code: "NOT_FOUND" });
+        if (!input.suspended) return;
+        // Whatever they were being asked goes to the next driver.
+        await tx
+          .update(deliveryOffer)
+          .set({ status: "expired", respondedAt: new Date() })
+          .where(
+            and(
+              eq(deliveryOffer.courierId, input.userId),
+              eq(deliveryOffer.status, "pending"),
+            ),
+          );
+        if (!(await activeDelivery(tx, input.userId))) {
+          await tx
+            .update(courierProfile)
+            .set({ state: "offline" })
+            .where(eq(courierProfile.userId, input.userId));
+        }
+      });
+      await advanceMatching(ctx.db, coopId);
+      return { ok: true };
+    }),
+
+  /** Stops or restarts new orders. Orders already placed carry on. */
+  setRestaurantPaused: roleProcedure
+    .input(z.object({ restaurantId: z.uuid(), paused: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      const [updated] = await ctx.db
+        .update(restaurant)
+        .set({ pausedAt: input.paused ? new Date() : null })
+        .where(
+          and(
+            eq(restaurant.id, input.restaurantId),
+            eq(restaurant.coopId, coopId),
+            isNull(restaurant.removedAt),
+          ),
+        )
+        .returning();
+      if (!updated) throw new TRPCError({ code: "NOT_FOUND" });
+      return { ok: true };
+    }),
+
+  /**
+   * Takes a restaurant off OpenDash once nothing is under way. Customers and
+   * its staff no longer see it. Its orders and money records stay.
+   */
+  removeRestaurant: roleProcedure
+    .input(z.object({ restaurantId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      await ctx.db.transaction(async (tx) => {
+        // Waits for an order being placed right now, which then counts below.
+        const [r] = await tx
+          .select()
+          .from(restaurant)
+          .where(
+            and(
+              eq(restaurant.id, input.restaurantId),
+              eq(restaurant.coopId, coopId),
+              isNull(restaurant.removedAt),
+            ),
+          )
+          .for("update");
+        if (!r) throw new TRPCError({ code: "NOT_FOUND" });
+        const open = await tx.$count(
+          order,
+          and(
+            eq(order.restaurantId, r.id),
+            inArray(order.status, [...OPEN_STATUSES]),
+          ),
+        );
+        if (open > 0) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: `${r.name} still has ${open === 1 ? "1 open order" : `${open} open orders`}. Pause it now, and remove it once they are finished.`,
+          });
+        }
+        await tx
+          .update(restaurant)
+          .set({ removedAt: new Date(), isOpen: false })
+          .where(eq(restaurant.id, r.id));
+        await tx
+          .delete(invite)
+          .where(and(eq(invite.restaurantId, r.id), isNull(invite.acceptedAt)));
+      });
+      return { ok: true };
+    }),
+
+  /** Takes back an invite nobody has used yet. */
+  revokeInvite: roleProcedure
+    .input(z.object({ inviteId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      const [gone] = await ctx.db
+        .delete(invite)
+        .where(
+          and(
+            eq(invite.id, input.inviteId),
+            eq(invite.coopId, coopId),
+            isNull(invite.acceptedAt),
+          ),
+        )
+        .returning();
+      if (!gone) throw inviteUsed();
+      return { ok: true };
+    }),
+
+  /** Dates an invite today. No email goes out: the operator tells them. */
+  renewInvite: roleProcedure
+    .input(z.object({ inviteId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      const [renewed] = await ctx.db
+        .update(invite)
+        .set({ createdAt: new Date() })
+        .where(
+          and(
+            eq(invite.id, input.inviteId),
+            eq(invite.coopId, coopId),
+            isNull(invite.acceptedAt),
+          ),
+        )
+        .returning();
+      if (!renewed) throw inviteUsed();
+      return { email: renewed.email };
+    }),
+
+  /** Someone else who can do everything on the operator pages. */
+  inviteOperator: roleProcedure
+    .input(z.object({ email: z.email() }))
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      const email = input.email.toLowerCase();
+      const members = await ctx.db.query.coopMember.findMany({
+        where: and(eq(coopMember.coopId, coopId), eq(coopMember.role, "admin")),
+        with: { user: true },
+      });
+      if (members.some((m) => m.user.email.toLowerCase() === email)) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "That person is already an operator.",
+        });
+      }
+      const waiting = await ctx.db.query.invite.findFirst({
+        where: and(
+          eq(invite.coopId, coopId),
+          eq(invite.role, "admin"),
+          eq(invite.email, email),
+          isNull(invite.acceptedAt),
+        ),
+      });
+      if (waiting) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message:
+            "That email already has an invite. Tell them to sign in with it.",
+        });
+      }
+      await ctx.db.insert(invite).values({
+        email,
+        role: "admin",
+        coopId,
+        invitedBy: ctx.session.user.id,
+      });
+      return { ok: true };
+    }),
+
+  removeOperator: roleProcedure
+    .input(z.object({ userId: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      if (input.userId === ctx.session.user.id) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "You can't remove yourself. Another operator can do it.",
+        });
+      }
+      await ctx.db.transaction(async (tx) => {
+        // Locked, so two operators removing each other can't leave nobody.
+        const operators = await tx
+          .select()
+          .from(coopMember)
+          .where(
+            and(eq(coopMember.coopId, coopId), eq(coopMember.role, "admin")),
+          )
+          .orderBy(asc(coopMember.id))
+          .for("update");
+        if (!operators.some((m) => m.userId === ctx.session.user.id)) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "Only the operator can do this.",
+          });
+        }
+        const found = operators.find((m) => m.userId === input.userId);
+        if (!found) throw new TRPCError({ code: "NOT_FOUND" });
+        if (operators.length === 1) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "There has to be at least one operator.",
+          });
+        }
+        await tx.delete(coopMember).where(eq(coopMember.id, found.id));
+      });
+      return { ok: true };
+    }),
+
+  /** Every order there ever was, searched and filtered, a page at a time. */
+  orders: roleProcedure
+    .input(
+      z.object({
+        search: z.string().trim().max(100).default(""),
+        restaurantId: z.uuid().optional(),
+        driverId: z.string().optional(),
+        status: z.enum(ORDER_STATUSES).optional(),
+        /** Days in New York, both included. */
+        from: Day.optional(),
+        to: Day.optional(),
+        page: z.number().int().min(1).default(1),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      const number = /^#?(\d{1,9})$/.exec(input.search)?.[1];
+      const like = contains(input.search);
+      const matches = input.search
+        ? or(
+            number ? eq(order.number, Number(number)) : undefined,
+            ilike(order.customerName, like),
+            inArray(
+              order.customerId,
+              ctx.db
+                .select({ id: user.id })
+                .from(user)
+                .where(ilike(user.email, like)),
+            ),
+          )
+        : undefined;
+      const at = sql`coalesce(${order.placedAt}, ${order.createdAt})`;
+      // An expression doesn't know it holds a time, so the day is told to.
+      const day = (date: Date) => sql.param(date, order.createdAt);
+      const where = and(
+        eq(order.coopId, coopId),
+        // Checkouts that were never paid are not orders yet.
+        input.status
+          ? eq(order.status, input.status)
+          : ne(order.status, "pending_payment"),
+        input.restaurantId
+          ? eq(order.restaurantId, input.restaurantId)
+          : undefined,
+        input.driverId
+          ? inArray(
+              order.id,
+              ctx.db
+                .select({ id: sql<string>`${delivery.orderId}` })
+                .from(delivery)
+                .where(eq(delivery.courierId, input.driverId)),
+            )
+          : undefined,
+        input.from ? gte(at, day(startOfDate(input.from))) : undefined,
+        input.to ? lt(at, day(startOfDate(input.to, 1))) : undefined,
+        matches,
+      );
+      const [total, rows, restaurants, drivers] = await Promise.all([
+        ctx.db.$count(order, where),
+        ctx.db.query.order.findMany({
+          where,
+          orderBy: [desc(at), desc(order.number)],
+          limit: PAGE_SIZE,
+          offset: (input.page - 1) * PAGE_SIZE,
+          with: { restaurant: true, delivery: { with: { courier: true } } },
+        }),
+        ctx.db.query.restaurant.findMany({
+          where: eq(restaurant.coopId, coopId),
+          orderBy: restaurant.name,
+        }),
+        ctx.db.query.courierProfile.findMany({
+          where: eq(courierProfile.coopId, coopId),
+          with: { user: true },
+        }),
+      ]);
+      return {
+        total,
+        pages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+        orders: rows.map((o) => ({
+          id: o.id,
+          number: o.number,
+          status: o.status,
+          placedAt: o.placedAt ?? o.createdAt,
+          customerName: o.customerName,
+          restaurantName: o.restaurant.name,
+          driverName: o.delivery?.courier?.name ?? null,
+          totalCents: o.totalCents,
+        })),
+        /** Everything there is to filter by, removed restaurants included. */
+        restaurants: restaurants.map((r) => ({
+          id: r.id,
+          name: r.removedAt ? `${r.name} (removed)` : r.name,
+        })),
+        drivers: drivers
+          .map((p) => ({ id: p.userId, name: p.user.name || p.user.email }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      };
+    }),
+
+  /** The full story of one order. */
+  order: roleProcedure
+    .input(z.object({ id: z.uuid() }))
+    .query(async ({ ctx, input }) => {
+      const coopId = requireAdminCoop(ctx.roles);
+      const [o, settings, messages] = await Promise.all([
+        ctx.db.query.order.findFirst({
+          where: and(eq(order.id, input.id), eq(order.coopId, coopId)),
+          with: {
+            customer: true,
+            restaurant: { with: { address: true } },
+            delivery: { with: { courier: true } },
+            items: { with: { options: true } },
+            events: { orderBy: orderEvent.createdAt },
+            ledger: true,
+            payments: true,
+            problems: { orderBy: desc(orderProblem.createdAt) },
+            rating: true,
+          },
+        }),
+        ctx.db.query.coop.findFirst({ where: eq(coop.id, coopId) }),
+        ctx.db.$count(message, eq(message.orderId, input.id)),
+      ]);
+      if (!o || !settings) throw new TRPCError({ code: "NOT_FOUND" });
+      const actorIds = [
+        ...new Set(o.events.flatMap((e) => (e.actorId ? [e.actorId] : []))),
+      ];
+      const actors = actorIds.length
+        ? await ctx.db.query.user.findMany({
+            where: inArray(user.id, actorIds),
+          })
+        : [];
+      const paidTo = (type: string) =>
+        o.ledger
+          .filter((l) => l.recipientType === type)
+          .reduce((s, l) => s + l.amountCents, 0);
+      const charged = o.payments.filter((p) =>
+        ["succeeded", "refunded"].includes(p.status),
+      );
+      return {
+        /** What the Manage window works with. */
+        row: rowOf(o, settings),
+        customerEmail: o.customer.email,
+        address: [
+          o.dropoffLine1,
+          o.dropoffLine2,
+          `${o.dropoffCity}, ${o.dropoffState} ${o.dropoffPostalCode}`,
+        ]
+          .filter(Boolean)
+          .join(", "),
+        note: o.note,
+        items: o.items.map((i) => ({
+          id: i.id,
+          name: i.name,
+          quantity: i.quantity,
+          cents: i.unitPriceCents * i.quantity,
+          note: i.note,
+          options: i.options.map((op) => op.name),
+        })),
+        events: o.events.map((e) => ({
+          id: e.id,
+          subject: e.subject,
+          fromStatus: e.fromStatus,
+          toStatus: e.toStatus,
+          note: e.note,
+          createdAt: e.createdAt,
+          by: actors.find((a) => a.id === e.actorId)?.name ?? null,
+        })),
+        money: {
+          subtotalCents: o.subtotalCents,
+          deliveryFeeCents: o.deliveryFeeCents,
+          deliveryRefundCents: o.deliveryRefundCents,
+          serviceFeeCents: o.serviceFeeCents,
+          taxCents: o.taxCents,
+          tipCents: o.tipCents,
+          processingFeeCents: o.processingFeeCents,
+          totalCents: o.totalCents,
+          settled: o.settledAt != null,
+          refundedCents: charged.reduce((s, p) => s + p.refundedCents, 0),
+          /** Who got what. All zero until there is something to share. */
+          restaurantCents: paidTo("restaurant"),
+          driverCents: paidTo("courier"),
+          operatorCents: paidTo("coop"),
+          cardCents: paidTo("processor"),
+        },
+        /** How many chat messages there are. What they say stays private. */
+        messages,
+        problems: o.problems.map((p) => describeProblem(p, o.items)),
+        rating: o.rating
+          ? {
+              food: o.rating.food,
+              foodNote: o.rating.foodNote,
+              delivery: o.rating.delivery,
+              deliveryNote: o.rating.deliveryNote,
+            }
+          : null,
+      };
+    }),
+
   /** Gives an unclaimed delivery, or one a courier is stuck on, to a courier. */
   assignCourier: roleProcedure
     .input(z.object({ deliveryId: z.uuid(), courierUserId: z.string() }))
@@ -416,10 +974,7 @@ export const adminRouter = {
           });
           if (job.orderId) await assignCourierLedger(tx, job.orderId, null);
           if (job.courierId) {
-            await tx
-              .update(courierProfile)
-              .set({ state: "available" })
-              .where(eq(courierProfile.userId, job.courierId));
+            await freeDriver(tx, job.courierId);
           }
         }
         await claimDelivery(tx, {
@@ -454,10 +1009,7 @@ export const adminRouter = {
           note: input.reason,
         });
         if (o.delivery?.courierId) {
-          await tx
-            .update(courierProfile)
-            .set({ state: "available" })
-            .where(eq(courierProfile.userId, o.delivery.courierId));
+          await freeDriver(tx, o.delivery.courierId);
         }
       });
       return { ok: true };

@@ -14,6 +14,13 @@ export function formatTime(at: Date | string | null | undefined) {
   return `${hour}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
 }
 
+/** "7:05 to 7:15 pm", or "11:55 am to 12:05 pm" across noon. */
+export function formatTimeRange(from: Date, to: Date) {
+  const start = formatTime(from);
+  const end = formatTime(to);
+  return `${start.slice(-3) === end.slice(-3) ? start.slice(0, -3) : start} to ${end}`;
+}
+
 /** "Dec 24" */
 export function formatDay(at: Date) {
   return at.toLocaleDateString("en-US", { month: "short", day: "numeric" });

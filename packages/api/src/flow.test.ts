@@ -23,14 +23,17 @@ import {
   user,
 } from "@opendash/db/schema";
 import {
+  cardCostCents,
   errorText,
   newCheckoutKey,
   NO_ANSWER_REASON,
   parseTip,
+  processingFeeFor,
 } from "@opendash/validators";
 
 import { arrivalWindow } from "./lib/arrival";
 import { plausible, zipCenter } from "./lib/geocode";
+import { settle } from "./lib/money";
 import { runTick } from "./lib/tick";
 import { nextOpening, openNow, startOfDay } from "./lib/time";
 import { createCaller } from "./root";
@@ -156,8 +159,7 @@ void test("an order goes from checkout to delivered and the money adds up", asyn
   assert.equal(o.totals.holdCents, o.totals.totalCents);
   // The fee covers what the card processor takes, to the cent.
   const cardCost = Math.round(o.totals.totalCents * 0.029) + 30;
-  assert.ok(o.totals.processingFeeCents >= cardCost);
-  assert.ok(o.totals.processingFeeCents - cardCost <= 1);
+  assert.equal(o.totals.processingFeeCents, cardCost);
   assert.equal(o.status, "placed");
   assert.equal(o.canCancel, true);
   assert.ok(o.ledger);
@@ -286,7 +288,10 @@ void test("an order goes from checkout to delivered and the money adds up", asyn
   );
   assert.equal(o.ledger.restaurantCents, 2300);
   assert.equal(o.ledger.courierCents, quote.driverPayCents + 300);
-  assert.ok(o.ledger.coopCents >= 0 && o.ledger.coopCents <= 1);
+  assert.equal(o.ledger.coopCents, 0, "OpenDash keeps nothing");
+  assert.equal(o.ledger.processorCents, o.totals.processingFeeCents);
+  const written = await ledgerOf(placed.id);
+  assert.equal(written.of("coop", "service_fee"), 0);
   assert.equal(o.chat.open, false);
   await assert.rejects(
     customer.chat.send({ orderId: placed.id, body: "Thanks" }),
@@ -2001,6 +2006,28 @@ void test("only the customer can rate, after delivery and within 48 hours", asyn
 });
 
 // ----------------------------------------------------- When the food arrives
+
+void test("the card fee is the card cost to the cent, so the operator keeps nothing", () => {
+  for (let base = 1; base <= 50_000; base++) {
+    const fee = processingFeeFor(base);
+    assert.equal(fee, cardCostCents(base + fee), `on ${base} cents`);
+  }
+  for (let payCents = 400; payCents <= 1500; payCents++) {
+    const settled = settle(
+      {
+        subtotalCents: 2300,
+        deliveryFeeCents: 1500,
+        serviceFeeCents: 0,
+        taxCents: 0,
+        tipCents: 300,
+      },
+      payCents,
+      true,
+    );
+    assert.equal(settled.operatorCents, 0);
+    assert.equal(settled.refundCents, 1500 - payCents);
+  }
+});
 
 void test("the arrival window covers what is left to do, or says nothing", () => {
   const now = new Date("2026-01-05T18:00:00Z");

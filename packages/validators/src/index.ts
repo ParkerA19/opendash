@@ -137,11 +137,15 @@ export function cardCostCents(chargedCents: number): number {
   return Math.round(chargedCents * CARD_RATE) + CARD_FIXED_CENTS;
 }
 
-/** The fee to add to an amount so the card cost is covered exactly. */
+/**
+ * The fee to add to an amount so the card cost is covered exactly. Rounding
+ * up can land a cent over, and that cent stays with the customer.
+ */
 export function processingFeeFor(baseCents: number): number {
-  return (
-    Math.ceil((baseCents + CARD_FIXED_CENTS) / (1 - CARD_RATE)) - baseCents
-  );
+  let fee =
+    Math.ceil((baseCents + CARD_FIXED_CENTS) / (1 - CARD_RATE)) - baseCents;
+  while (fee > cardCostCents(baseCents + fee)) fee -= 1;
+  return fee;
 }
 
 export interface Totals {

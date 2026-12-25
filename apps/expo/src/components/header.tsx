@@ -30,7 +30,14 @@ export function Header({
           </Text>
         </Pressable>
       ) : null}
-      <View className="flex-row items-center gap-3">
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 12,
+          marginTop: onBack ? 8 : 0,
+        }}
+      >
         <View className="flex-1">
           {eyebrow ? <Muted numberOfLines={1}>{eyebrow}</Muted> : null}
           <Title>{title}</Title>

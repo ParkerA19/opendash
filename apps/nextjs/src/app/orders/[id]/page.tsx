@@ -17,7 +17,7 @@ import {
 } from "@opendash/validators";
 
 import { useNewIds, useTabTitle } from "~/components/alerts";
-import { formatTime } from "~/components/format";
+import { formatTime, formatTimeRange } from "~/components/format";
 import { Gate, Page } from "~/components/header";
 import { ConnectionLost, Waiting } from "~/components/load";
 import { OrderAgain } from "~/components/order-again";
@@ -289,6 +289,12 @@ function story(o: Order): { now: string; next: string | null } {
         next: "They say yes and start cooking. You only pay once the food arrives.",
       };
     case "accepted":
+      if (o.waitingToCook) {
+        return {
+          now: "Finding you a driver",
+          next: `${place} starts cooking when a driver accepts.`,
+        };
+      }
       return {
         now: `${place} is making your food`,
         next: `${readyText(o.estimatedReadyAt)} ${name ?? "a driver"} brings it to you.`,
@@ -364,8 +370,9 @@ function Help({
           </p>
         ) : cooking ? (
           <p>
-            {o.restaurant.name} has started on your food, so this order can’t be
-            cancelled any more.
+            {o.restaurant.name}{" "}
+            {o.waitingToCook ? "has accepted" : "has started on your food"}, so
+            this order can’t be cancelled any more.
           </p>
         ) : o.status === "picked_up" ? (
           <p>
@@ -506,6 +513,12 @@ function OrderView({ id }: { id: string }) {
             <p aria-live="polite" className="sr-only">
               {said}
             </p>
+            {o.arrival && !o.noDriverNotice ? (
+              <p className="mt-2 text-xl">
+                Arriving around{" "}
+                <strong>{formatTimeRange(o.arrival.from, o.arrival.to)}</strong>
+              </p>
+            ) : null}
             {next ? (
               <p className="mt-2 text-lg">
                 <span className="font-semibold">Next:</span> {next}
@@ -663,7 +676,9 @@ function OrderView({ id }: { id: string }) {
                         className={cn("pb-5", !done && "text-muted-foreground")}
                       >
                         <p className={cn(done && "font-semibold")}>
-                          {step.label}
+                          {step.status === "accepted" && o.waitingToCook
+                            ? "Accepted"
+                            : step.label}
                           <span className="sr-only">
                             {under ? ", now" : done ? ", done" : ", not yet"}
                           </span>

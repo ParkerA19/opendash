@@ -475,43 +475,53 @@ function Menu({ slug, cartOwner }: { slug: string; cartOwner: string }) {
                     onPress={() =>
                       chooses ? setChoosing(item) : put(item, [])
                     }
-                    className={
-                      (i > 0 ? "border-border border-t " : "") +
-                      "flex-row items-center gap-4 py-4 active:opacity-70"
-                    }
+                    className="active:opacity-70"
                   >
-                    <View className="flex-1 gap-1">
-                      <Text className="text-foreground text-lg font-semibold">
-                        {item.name}
-                      </Text>
-                      {item.description ? (
-                        <Muted className="text-base">{item.description}</Muted>
-                      ) : null}
-                      <Body className="font-semibold">
-                        {formatCents(item.priceCents)}
-                        {chooses ? (
-                          <Text className="text-muted-foreground font-normal">
-                            {" · with choices"}
-                          </Text>
-                        ) : null}
-                      </Body>
-                    </View>
-                    {can ? (
-                      <Dot side={44} tone={n > 0 ? "solid" : "tint"}>
-                        <Text
-                          allowFontScaling={false}
-                          className={
-                            n > 0
-                              ? "text-primary-foreground text-lg font-bold"
-                              : "text-primary text-2xl font-semibold"
-                          }
-                        >
-                          {n > 0 ? n : "+"}
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 16,
+                        paddingVertical: 16,
+                        borderTopWidth: i > 0 ? 1 : 0,
+                        borderTopColor: colors.line,
+                      }}
+                    >
+                      <View className="flex-1 gap-1">
+                        <Text className="text-foreground text-lg font-semibold">
+                          {item.name}
                         </Text>
-                      </Dot>
-                    ) : item.isAvailable ? null : (
-                      <Chip>Sold out</Chip>
-                    )}
+                        {item.description ? (
+                          <Muted className="text-base">
+                            {item.description}
+                          </Muted>
+                        ) : null}
+                        <Body className="font-semibold">
+                          {formatCents(item.priceCents)}
+                          {chooses ? (
+                            <Text className="text-muted-foreground font-normal">
+                              {" · with choices"}
+                            </Text>
+                          ) : null}
+                        </Body>
+                      </View>
+                      {can ? (
+                        <Dot side={44} tone={n > 0 ? "solid" : "tint"}>
+                          <Text
+                            allowFontScaling={false}
+                            className={
+                              n > 0
+                                ? "text-primary-foreground text-lg font-bold"
+                                : "text-primary text-2xl font-semibold"
+                            }
+                          >
+                            {n > 0 ? n : "+"}
+                          </Text>
+                        </Dot>
+                      ) : item.isAvailable ? null : (
+                        <Chip>Sold out</Chip>
+                      )}
+                    </View>
                   </Pressable>
                 );
               })}

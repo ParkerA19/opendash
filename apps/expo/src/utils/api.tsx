@@ -72,6 +72,20 @@ export const trpc = createTRPCOptionsProxy<AppRouter>({
 });
 
 /**
+ * Work that has to reach the server as the current account, such as an order
+ * marked ready that is still in its few seconds of undo.
+ */
+export const beforeLeaving = new Set<() => Promise<unknown>>();
+
+async function finishWork() {
+  if (beforeLeaving.size === 0) return;
+  await Promise.race([
+    Promise.allSettled([...beforeLeaving].map((finish) => finish())),
+    new Promise((resolve) => setTimeout(resolve, 3000)),
+  ]);
+}
+
+/**
  * Signs the active account out and takes it off this phone. The app then
  * shows the next account, or the welcome screen when none is left.
  */
@@ -80,8 +94,8 @@ export function signOut() {
   const account = accounts.active;
   if (signingOut || !account) return;
   signingOut = true;
-  void authClient
-    .signOut()
+  void finishWork()
+    .then(() => authClient.signOut())
     .catch(() => undefined)
     .then(() => {
       accounts.remove(account.slot);
@@ -91,7 +105,8 @@ export function signOut() {
 }
 
 /** Swaps the whole app over to another account already on this phone. */
-export function switchAccount(slot: string) {
+export async function switchAccount(slot: string) {
+  await finishWork();
   accounts.switchTo(slot);
   queryClient.clear();
 }

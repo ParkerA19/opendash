@@ -29,6 +29,7 @@ import {
   parseTip,
 } from "@opendash/validators";
 
+import { arrivalWindow } from "./lib/arrival";
 import { plausible, zipCenter } from "./lib/geocode";
 import { runTick } from "./lib/tick";
 import { nextOpening, openNow, startOfDay } from "./lib/time";
@@ -1997,4 +1998,115 @@ void test("only the customer can rate, after delivery and within 48 hours", asyn
     .where(eq(delivery.id, deliveryId));
   await assert.rejects(rate(customer, { thumb: "up" }), /48 hours/);
   assert.equal((await customer.order.byId({ id: orderId })).canRate, false);
+});
+
+// ----------------------------------------------------- When the food arrives
+
+void test("the arrival window covers what is left to do, or says nothing", () => {
+  const now = new Date("2026-01-05T18:00:00Z");
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+  const rates = {
+    payPerMinuteCents: 40,
+    payHandlingMinutes: 5,
+    payPerMileCents: 50,
+    minHourlyCents: 2000,
+    driveAllowanceMinutes: 5,
+    minutesPerMile: 6,
+    fallbackTripTenthMiles: 20,
+  };
+  const base = {
+    status: "accepted",
+    estimatedReadyAt: at(20) as Date | null,
+    tripMinutes: 15 as number | null,
+    pickedUpAt: null as Date | null,
+    hasDriver: false,
+    arrivedAt: null as Date | null,
+    waitingToCook: false,
+    driver: null,
+    pickup: null,
+  };
+  const window = (change: Partial<typeof base>) =>
+    arrivalWindow({ ...base, ...change }, rates, now);
+
+  // 20 minutes to cook, 5 to hand over, 15 to drive.
+  assert.deepEqual(window({}), { from: at(40), to: at(50) });
+  // Running late counts from now, not from a time that has gone.
+  assert.deepEqual(window({ estimatedReadyAt: at(-10) }), {
+    from: at(20),
+    to: at(30),
+  });
+  assert.deepEqual(window({ status: "picked_up", pickedUpAt: at(-5) }), {
+    from: at(10),
+    to: at(20),
+  });
+  assert.deepEqual(window({ status: "ready", hasDriver: true }), {
+    from: at(20),
+    to: at(30),
+  });
+
+  // Nobody can say yet, or not any more.
+  assert.equal(window({ status: "placed" }), null);
+  assert.equal(window({ waitingToCook: true }), null);
+  assert.equal(window({ status: "ready" }), null);
+  assert.equal(window({ tripMinutes: null }), null);
+  assert.equal(window({ status: "picked_up", pickedUpAt: at(-60) }), null);
+  assert.equal(window({ status: "delivered" }), null);
+});
+
+void test("an offer says how far the restaurant is, and the customer when to expect food", async () => {
+  await samFree();
+  const [before] = await db.select().from(coop).limit(1);
+  assert.ok(before);
+  await db.update(coop).set({ cookAfterMatch: true });
+  try {
+    await sam.courier.setOnline({ online: true });
+    const { placed } = await placeOrder();
+    let o = await customer.order.byId({ id: placed.id });
+    assert.equal(o.arrival, null);
+    assert.equal(o.waitingToCook, false);
+
+    await staff.kitchen.accept({ orderId: placed.id, readyInMinutes: 20 });
+    o = await customer.order.byId({ id: placed.id });
+    assert.equal(o.waitingToCook, true);
+    assert.equal(o.arrival, null);
+
+    let home = await sam.courier.home();
+    for (let i = 0; i < 8 && home.offer?.id !== o.delivery?.id; i++) {
+      if (home.offer) {
+        await sam.courier.respondToOffer({
+          offerId: home.offer.offerId,
+          accept: false,
+        });
+      }
+      home = await sam.courier.home();
+    }
+    const offer = home.offer;
+    assert.ok(offer);
+    assert.equal(offer.id, o.delivery?.id);
+    const total =
+      (offer.expiresAt.getTime() - offer.offeredAt.getTime()) / 1000;
+    assert.ok(offer.secondsLeft > 0 && offer.secondsLeft <= Math.ceil(total));
+    const { lat, lng } = offer.pickupPoint;
+    assert.ok(lat != null && lng != null);
+    assert.ok(offer.dropoffPoint.lat != null);
+
+    // Standing at the restaurant, then a few miles north of it.
+    await sam.courier.setLocation({ lat, lng });
+    assert.equal((await sam.courier.home()).offer?.pickupMiles, 0.1);
+    await sam.courier.setLocation({ lat: lat + 0.03, lng });
+    const far = (await sam.courier.home()).offer?.pickupMiles;
+    assert.ok(far && far > 2 && far < 4);
+
+    await sam.courier.respondToOffer({ offerId: offer.offerId, accept: true });
+    o = await customer.order.byId({ id: placed.id });
+    assert.equal(o.waitingToCook, false);
+    assert.ok(o.arrival);
+    assert.equal(o.arrival.to.getTime() - o.arrival.from.getTime(), 600_000);
+    assert.ok(o.arrival.from.getTime() > Date.now() + 20 * 60_000);
+    const listed = (await customer.order.mine()).find((x) => x.id === o.id);
+    assert.equal(listed?.waitingToCook, false);
+  } finally {
+    await db.update(coop).set({ cookAfterMatch: before.cookAfterMatch });
+    await samFree();
+  }
 });

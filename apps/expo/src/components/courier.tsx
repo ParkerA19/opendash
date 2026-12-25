@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Alert,
   Keyboard,
   Linking,
-  RefreshControl,
   ScrollView,
-  Switch,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -15,7 +13,6 @@ import {
   contactText,
   countdown,
   DOOR_WAIT_MINUTES,
-  errorText,
   formatCents,
   ratingText,
   VEHICLE_LABEL,
@@ -31,34 +28,50 @@ import {
   useRepeat,
 } from "~/utils/alerts";
 import { queryClient, trpc } from "~/utils/api";
-import { useDriverTracking, useMyPosition } from "~/utils/tracking";
+import {
+  useDriverTracking,
+  useLocationOff,
+  useMyPosition,
+} from "~/utils/tracking";
 import { AccountEnd, ProfileCard } from "./account";
 import { ChatScreen } from "./chat";
 import { Header, Tabs } from "./header";
-import { place, routeSummary, TripMap, useRoute } from "./map";
+import { metersBetween, place, routeSummary, TripMap, useRoute } from "./map";
 import { SoundCard } from "./sound-card";
 import {
   Body,
   Button,
   Card,
+  CardTitle,
   Chip,
   Choices,
   colors,
+  ConfirmSheet,
+  ConnectionBanner,
   dayOf,
+  ErrorLine,
   Field,
+  FormScroll,
+  Heading,
+  LoadState,
   Muted,
   Notice,
   OptionRow,
+  Refresh,
+  refusal,
   Row,
   Screen,
   scrollContent,
   Sheet,
-  SheetError,
+  SheetsCovered,
   SheetText,
   SheetTitle,
   Spinner,
   timeOf,
   Title,
+  Toggle,
+  TopNotice,
+  useBack,
   useNow,
 } from "./ui";
 
@@ -73,12 +86,10 @@ function refreshCourier() {
   return queryClient.invalidateQueries({ queryKey: trpc.courier.pathKey() });
 }
 
+/** Whatever happens, the screen catches up. Failures show by the button. */
 const mutationDefaults = {
   onSuccess: refreshCourier,
-  onError: (e: unknown) => {
-    Alert.alert("That didn’t work", errorText(e));
-    void refreshCourier();
-  },
+  onError: () => void refreshCourier(),
 };
 
 function openMaps(address: string, app: "apple" | "google") {
@@ -90,53 +101,172 @@ function openMaps(address: string, app: "apple" | "google") {
   );
 }
 
+/** What to say, and offer, when the phone won't tell us where it is. */
+function LocationOff({ children }: { children: string }) {
+  if (!useLocationOff()) return null;
+  return (
+    <View className="bg-warn gap-3 rounded-2xl p-4">
+      <Text
+        accessibilityRole="alert"
+        className="text-warn-foreground text-base font-semibold"
+      >
+        {children}
+      </Text>
+      <Button
+        label="Open Settings"
+        size="small"
+        onPress={() => void Linking.openSettings()}
+      />
+    </View>
+  );
+}
+
 // ------------------------------------------------------------ Deliveries
 
+/** "0.6 mi to the restaurant, then 2.1 mi to the customer" */
+function distanceText(job: Job, toPickup: number | null) {
+  if (job.miles == null) return "Distance not known yet";
+  return toPickup == null
+    ? `${job.miles} mi from the restaurant to the customer`
+    : `${toPickup} mi to the restaurant, then ${job.miles} mi to the customer`;
+}
+
 /**
- * Everything a driver needs to decide: pay, tip, both addresses, distance
- * and time. Shown on an offer and on each open delivery.
+ * How far this driver is from the restaurant. The server goes by the last
+ * position it was sent, so it only counts while the phone is sending one.
  */
-function JobFacts({ job }: { job: Job }) {
+function usePickupMiles(job: Job) {
+  return useMyPosition() ? job.pickupMiles : null;
+}
+
+/** Everything a driver needs to decide: pay first, then how far, then where. */
+function JobFacts({ job, big = false }: { job: Job; big?: boolean }) {
+  const toPickup = usePickupMiles(job);
+  const { height, fontScale } = useWindowDimensions();
+  const pickup = place(job.pickupPoint, job.pickupName);
+  const dropoff = place(job.dropoffPoint, "Customer");
+  // What is left over once the words and buttons have their room.
+  const room = Math.min(260, height - 640);
   return (
-    <View className="gap-3">
-      <View className="flex-row items-end justify-between gap-3">
-        <View>
-          <Text className="text-foreground text-3xl font-bold">
-            {formatCents(job.payCents)}
-          </Text>
-          <Muted>
-            {formatCents(job.basePayCents)} pay + {formatCents(job.tipCents)}{" "}
-            tip
-          </Muted>
-        </View>
-        <View className="items-end">
-          <Text className="text-foreground text-lg font-bold">
-            {job.miles ?? "?"} mi
-          </Text>
-          <Muted>about {job.minutes ?? "?"} min trip</Muted>
-        </View>
+    <View className="gap-4">
+      <View>
+        <Text
+          accessibilityLabel={`${formatCents(job.payCents)} in total`}
+          style={{
+            fontSize: big ? 60 : 34,
+            lineHeight: big ? 66 : 40,
+            fontWeight: "800",
+            color: colors.ink,
+          }}
+          adjustsFontSizeToFit
+          numberOfLines={1}
+        >
+          {formatCents(job.payCents)}
+        </Text>
+        <Text style={{ fontSize: big ? 18 : 16, color: colors.muted }}>
+          {job.tipCents > 0
+            ? `${formatCents(job.basePayCents)} pay + ${formatCents(job.tipCents)} tip`
+            : `${formatCents(job.basePayCents)} pay, no tip`}
+        </Text>
       </View>
       <View className="gap-0.5">
-        <Muted className="font-semibold uppercase">Pick up</Muted>
-        <Body className="font-semibold">{job.pickupName}</Body>
-        <Body>
-          {job.pickupLine1}, {job.pickupCity}
-        </Body>
-        <Muted>
-          {job.orderStatus === "ready"
+        <Text
+          style={{
+            fontSize: big ? 20 : 17,
+            fontWeight: "700",
+            color: colors.ink,
+          }}
+        >
+          {distanceText(job, toPickup)}
+        </Text>
+        {job.minutes == null ? null : (
+          <Text style={{ fontSize: big ? 18 : 16, color: colors.muted }}>
+            {`About ${job.minutes} min from restaurant to customer`}
+          </Text>
+        )}
+      </View>
+      {big && pickup && dropoff && room >= 120 && fontScale <= 1.3 ? (
+        <TripMap
+          still
+          stops={[
+            { ...pickup, letter: "R" },
+            { ...dropoff, letter: "C" },
+          ]}
+          route={null}
+          from={pickup}
+          to={dropoff}
+          height={room}
+        />
+      ) : null}
+      <Place
+        letter="R"
+        label="Pick up"
+        name={job.pickupName}
+        address={`${job.pickupLine1}, ${job.pickupCity}`}
+        note={
+          job.orderStatus === "ready"
             ? "Ready now"
             : job.estimatedReadyAt
               ? `Ready around ${timeOf(job.estimatedReadyAt)}`
-              : "Being prepared"}
-        </Muted>
+              : "Being prepared"
+        }
+      />
+      <Place
+        letter="C"
+        label="Drop off"
+        address={[job.dropoffLine1, job.dropoffLine2, job.dropoffCity]
+          .filter(Boolean)
+          .join(", ")}
+      />
+    </View>
+  );
+}
+
+/** One end of a trip, with the same letter as its pin on the map. */
+function Place({
+  letter,
+  label,
+  name,
+  address,
+  note,
+}: {
+  letter: string;
+  label: string;
+  name?: string;
+  address: string;
+  note?: string;
+}) {
+  return (
+    <View
+      accessible
+      accessibilityLabel={[label, name, address, note]
+        .filter(Boolean)
+        .join(". ")}
+      className="flex-row gap-3"
+    >
+      <View
+        style={{
+          width: 32,
+          height: 32,
+          borderRadius: 16,
+          borderWidth: 2,
+          borderColor: colors.green,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Text
+          allowFontScaling={false}
+          style={{ fontSize: 14, fontWeight: "700", color: colors.green }}
+        >
+          {letter}
+        </Text>
       </View>
-      <View className="gap-0.5">
-        <Muted className="font-semibold uppercase">Drop off</Muted>
-        <Body>
-          {[job.dropoffLine1, job.dropoffLine2, job.dropoffCity]
-            .filter(Boolean)
-            .join(", ")}
-        </Body>
+      <View className="flex-1">
+        <Muted>{label}</Muted>
+        {name ? <CardTitle>{name}</CardTitle> : null}
+        <Body>{address}</Body>
+        {note ? <Muted className="text-base">{note}</Muted> : null}
       </View>
     </View>
   );
@@ -154,24 +284,39 @@ function spoken(cents: number) {
  */
 function OfferScreen({
   offer,
+  sentAt,
   loud,
   onExpired,
+  onRefused,
 }: {
   offer: Offer;
+  /** When the server's count of seconds arrived on this phone. */
+  sentAt: number;
   /** False when the offer was already there when the app opened. */
   loud: boolean;
   onExpired: () => void;
+  onRefused: (why: string) => void;
 }) {
   const respond = useMutation(
-    trpc.courier.respondToOffer.mutationOptions(mutationDefaults),
+    trpc.courier.respondToOffer.mutationOptions({
+      onSuccess: refreshCourier,
+      onError: (e) => {
+        const why = refusal(e);
+        if (why) onRefused(why);
+        void refreshCourier();
+      },
+    }),
   );
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
   }, []);
+  // Counted down from the seconds the server sent, because the phone's clock
+  // may be set wrong. Fixed at the start, so a later poll can't make it jump.
+  const [deadline] = useState(() => sentAt + offer.secondsLeft * 1000);
   const total = offer.expiresAt.getTime() - offer.offeredAt.getTime();
-  const left = Math.max(0, offer.expiresAt.getTime() - now);
+  const left = Math.max(0, deadline - now);
   const seconds = Math.ceil(left / 1000);
   const answering = respond.isPending || respond.isSuccess;
 
@@ -204,16 +349,11 @@ function OfferScreen({
       <ScrollView
         contentContainerStyle={{ gap: 20, padding: 20, paddingTop: 16 }}
       >
-        <View className="flex-row items-end justify-between gap-3">
-          <Title>New offer</Title>
-          <Text
-            accessibilityLabel={`${seconds} seconds left to answer`}
-            className="text-foreground text-3xl font-bold"
-          >
-            {seconds}s
-          </Text>
-        </View>
+        <Title>New offer</Title>
         <View
+          accessible
+          accessibilityRole="timer"
+          accessibilityLabel={`${seconds} seconds left to answer`}
           style={{
             height: 10,
             borderRadius: 5,
@@ -229,23 +369,26 @@ function OfferScreen({
             }}
           />
         </View>
-        <JobFacts job={offer} />
+        <JobFacts job={offer} big />
       </ScrollView>
       <View className="border-border gap-3 border-t px-5 pt-4 pb-2">
+        <ErrorLine error={respond.error} />
         <Button
-          label="Accept"
-          className="h-16"
+          label={answering ? "Accept" : `Accept · ${seconds}s`}
+          accessibilityLabel="Accept this delivery"
+          size="large"
           busy={respond.isPending && respond.variables.accept}
           disabled={answering || left === 0}
           onPress={() => answer(true)}
         />
         <Button
           label="Decline"
+          accessibilityLabel="Decline this delivery"
           variant="ghost"
           disabled={answering}
           onPress={() => answer(false)}
         />
-        <Muted className="text-center">
+        <Muted className="text-center text-base">
           Declining never counts against you.
         </Muted>
       </View>
@@ -253,13 +396,28 @@ function OfferScreen({
   );
 }
 
-function OpenDelivery({ job }: { job: Job }) {
+function OpenDelivery({
+  job,
+  onRefused,
+}: {
+  job: Job;
+  onRefused: (why: string) => void;
+}) {
   const claim = useMutation(
-    trpc.courier.claim.mutationOptions(mutationDefaults),
+    trpc.courier.claim.mutationOptions({
+      onSuccess: refreshCourier,
+      onError: (e) => {
+        const why = refusal(e);
+        if (why) onRefused(why);
+        void refreshCourier();
+      },
+    }),
   );
+  const failed = claim.error && !refusal(claim.error) ? claim.error : null;
   return (
     <Card className="gap-3">
       <JobFacts job={job} />
+      <ErrorLine error={failed} />
       <Button
         label="Take this delivery"
         busy={claim.isPending}
@@ -281,13 +439,13 @@ function EndedCard({
   const paid = formatCents(e.payCents);
   return (
     <Card className="gap-3">
-      <Text className="text-foreground text-lg font-bold">
+      <CardTitle>
         {e.outcome === "delivered"
           ? `Order #${e.orderNumber} is done`
           : e.outcome === "cancelled"
             ? `Order #${e.orderNumber} was cancelled`
             : `Order #${e.orderNumber} was not delivered`}
-      </Text>
+      </CardTitle>
       <Body>
         {e.outcome === "delivered"
           ? `OpenDash marked it delivered for you. You earned ${paid}.`
@@ -299,12 +457,18 @@ function EndedCard({
               }`
             : `${why ? `OpenDash ended it: ${why}. ` : ""}The customer has been told and refunded. You are still paid ${paid} for the trip. OpenDash may call you about the food.`}
       </Body>
-      <Button label="OK" variant="ghost" className="h-12" onPress={onClose} />
+      <Button label="OK" variant="ghost" size="small" onPress={onClose} />
     </Card>
   );
 }
 
-function Deliveries({ home }: { home: Home }) {
+function Deliveries({
+  home,
+  onRefused,
+}: {
+  home: Home;
+  onRefused: (why: string) => void;
+}) {
   const [closed, setClosed] = useState<string | null>(null);
   const setOnline = useMutation(
     trpc.courier.setOnline.mutationOptions(mutationDefaults),
@@ -314,13 +478,7 @@ function Deliveries({ home }: { home: Home }) {
   return (
     <ScrollView
       contentContainerStyle={scrollContent}
-      refreshControl={
-        <RefreshControl
-          refreshing={false}
-          onRefresh={() => void refreshCourier()}
-          tintColor={colors.green}
-        />
-      }
+      refreshControl={<Refresh onRefresh={refreshCourier} />}
     >
       {home.ended && home.ended.id !== closed ? (
         <EndedCard
@@ -344,35 +502,43 @@ function Deliveries({ home }: { home: Home }) {
           </Muted>
         </Card>
       ) : (
-        <Card className="flex-row items-center justify-between">
-          <View className="flex-1 gap-0.5">
-            <Text className="text-foreground text-lg font-bold">
-              {online ? "You’re online" : "You’re offline"}
-            </Text>
-            <Muted>
-              {online
-                ? "Deliveries are offered to you one at a time."
-                : "Go online to be offered deliveries."}
-            </Muted>
+        <Card className="gap-2">
+          <View className="flex-row items-center justify-between gap-3">
+            <View className="flex-1 gap-0.5">
+              <CardTitle>
+                {online ? "You’re online" : "You’re offline"}
+              </CardTitle>
+              <Muted className="text-base">
+                {online
+                  ? "Deliveries are offered to you one at a time."
+                  : "Go online to be offered deliveries."}
+              </Muted>
+            </View>
+            <Toggle
+              label="Online"
+              value={setOnline.isPending ? setOnline.variables.online : online}
+              disabled={setOnline.isPending}
+              onChange={(next) => setOnline.mutate({ online: next })}
+            />
           </View>
-          <Switch
-            accessibilityLabel="Online"
-            value={online}
-            disabled={setOnline.isPending}
-            onValueChange={(next) => setOnline.mutate({ online: next })}
-            trackColor={{ true: colors.green, false: colors.line }}
-          />
+          <ErrorLine error={setOnline.error} />
         </Card>
       )}
 
-      <View className="bg-accent flex-row rounded-2xl p-4">
-        <View className="flex-1">
+      {online && !home.paused ? (
+        <LocationOff>
+          Location is off, so closer drivers are asked first.
+        </LocationOff>
+      ) : null}
+
+      <View className="bg-accent flex-row flex-wrap gap-3 rounded-2xl p-4">
+        <View accessible className="flex-1">
           <Muted>Earned today</Muted>
           <Text className="text-foreground text-2xl font-bold">
             {formatCents(home.today.earnedCents)}
           </Text>
         </View>
-        <View className="flex-1">
+        <View accessible className="flex-1">
           <Muted>Deliveries today</Muted>
           <Text className="text-foreground text-2xl font-bold">
             {home.today.deliveries}
@@ -382,30 +548,30 @@ function Deliveries({ home }: { home: Home }) {
 
       {home.paused ? null : !online ? (
         <Card className="items-center border-dashed py-8">
-          <Muted className="text-center text-base">
-            You won’t be offered deliveries while you’re offline.
+          <Body className="text-center font-semibold">Ready to deliver?</Body>
+          <Muted className="mt-1 text-center text-base">
+            Switch on Online above. Offers come to you, and you see the pay
+            before you say yes.
           </Muted>
         </Card>
       ) : home.open.length === 0 ? (
         <Card className="items-center border-dashed py-8">
           <Body className="font-semibold">Waiting for an offer</Body>
-          <Muted className="mt-1 text-center">
-            The closest driver is asked first. When it is your turn, the offer
-            fills the screen with a timer.
+          <Muted className="mt-1 text-center text-base">
+            Keep the app open. The closest driver is asked first. When it is
+            your turn, the offer fills the screen with a timer.
           </Muted>
         </Card>
       ) : (
         <>
           <View className="mt-2 gap-0.5">
-            <Text className="text-foreground text-xl font-bold">
-              Still needs a driver
-            </Text>
-            <Muted>
+            <Heading>Still needs a driver</Heading>
+            <Muted className="text-base">
               Open to every driver nearby. First to take it gets it.
             </Muted>
           </View>
           {home.open.map((job) => (
-            <OpenDelivery key={job.id} job={job} />
+            <OpenDelivery key={job.id} job={job} onRefused={onRefused} />
           ))}
         </>
       )}
@@ -419,45 +585,58 @@ function Stop({
   label,
   name,
   address,
-  phone,
   note,
   mapsApp,
+  travelling,
+  contact,
   children,
 }: {
   label: string;
   name: string;
   address: string;
-  phone: string | null;
   note?: string | null;
   mapsApp: "apple" | "google";
+  /** Still on the way there, so getting directions is the main thing to do. */
+  travelling: boolean;
+  /** Ways to reach someone, under the address. */
+  contact: React.ReactNode;
   children?: React.ReactNode;
 }) {
   return (
     <Card className="gap-3">
-      <Muted className="font-semibold uppercase">{label}</Muted>
       <View className="gap-1">
-        <Text className="text-foreground text-xl font-bold">{name}</Text>
-        <Body>{address}</Body>
+        <Muted className="text-base font-semibold">{label}</Muted>
+        <Text
+          accessibilityRole="header"
+          className="text-foreground text-2xl font-bold"
+        >
+          {name}
+        </Text>
+        <Text className="text-foreground text-lg">{address}</Text>
       </View>
-      {note ? <Notice>{note}</Notice> : null}
+      <Button
+        label="Start navigation"
+        accessibilityHint={`Opens ${mapsApp === "google" ? "Google" : "Apple"} Maps`}
+        variant={travelling ? "primary" : "ghost"}
+        onPress={() => openMaps(address, mapsApp)}
+      />
+      {note ? <Notice>{`Customer note: ${note}`}</Notice> : null}
+      <View className="flex-row flex-wrap gap-2">{contact}</View>
       {children}
-      <View className="flex-row gap-2">
-        <Button
-          label="Start navigation"
-          variant="ghost"
-          className="h-12 flex-1"
-          onPress={() => openMaps(address, mapsApp)}
-        />
-        {phone ? (
-          <Button
-            label="Call"
-            variant="ghost"
-            className="h-12 flex-1"
-            onPress={() => void Linking.openURL(`tel:${phone}`)}
-          />
-        ) : null}
-      </View>
     </Card>
+  );
+}
+
+function CallButton({ who, phone }: { who: string; phone: string | null }) {
+  if (!phone) return null;
+  return (
+    <Button
+      label={`Call ${who}`}
+      variant="ghost"
+      size="small"
+      flex={1}
+      onPress={() => void Linking.openURL(`tel:${phone}`)}
+    />
   );
 }
 
@@ -473,43 +652,39 @@ function PickupCheck({ job, onClose }: { job: Active; onClose: () => void }) {
     }),
   );
   return (
-    <Sheet onClose={onClose}>
-      <View style={{ gap: 14, padding: 20 }}>
-        <Text style={{ fontSize: 22, fontWeight: "700", color: colors.ink }}>
-          Check the order number
-        </Text>
-        <Text style={{ fontSize: 16, color: colors.muted }}>
-          Type the number on the bag or receipt, so you leave with the right
-          order.
-        </Text>
-        <Field
-          label="Order number"
-          value={number}
-          onChangeText={setNumber}
-          keyboardType="number-pad"
-          placeholder="1042"
-          autoFocus
-        />
-        {pickedUp.error ? (
-          <Text
-            accessibilityRole="alert"
-            style={{ color: "#B3261E", fontSize: 16 }}
-          >
-            {errorText(pickedUp.error)}
-          </Text>
-        ) : null}
-        <Button
-          label="Confirm pickup"
-          busy={pickedUp.isPending}
-          disabled={number.trim().length === 0}
-          onPress={() =>
-            pickedUp.mutate({
-              deliveryId: job.id,
-              orderNumber: Number(number.replace(/\D/g, "")),
-            })
-          }
-        />
-      </View>
+    <Sheet
+      onClose={onClose}
+      footer={
+        <>
+          <ErrorLine error={pickedUp.error} />
+          <Button
+            label={
+              number.trim() ? "Confirm pickup" : "Type the order number first"
+            }
+            busy={pickedUp.isPending}
+            disabled={number.trim().length === 0}
+            onPress={() =>
+              pickedUp.mutate({
+                deliveryId: job.id,
+                orderNumber: Number(number.replace(/\D/g, "")),
+              })
+            }
+          />
+        </>
+      }
+    >
+      <SheetTitle>Check the order number</SheetTitle>
+      <SheetText>
+        Type the number on the bag or receipt, so you leave with the right
+        order.
+      </SheetText>
+      <Field
+        label="Order number"
+        value={number}
+        onChangeText={setNumber}
+        keyboardType="number-pad"
+        autoFocus
+      />
     </Sheet>
   );
 }
@@ -559,20 +734,16 @@ function DoorWaitCard({
       </Body>
       <View className="flex-row gap-2">
         <Button
-          label={job.unread > 0 ? `Message · ${job.unread} new` : "Message"}
+          label="Message"
+          badge={job.unread}
           variant={wait.answered && job.unread > 0 ? "primary" : "ghost"}
-          className="h-12 flex-1"
+          size="small"
+          flex={1}
           onPress={onChat}
         />
-        {phone ? (
-          <Button
-            label="Call"
-            variant="ghost"
-            className="h-12 flex-1"
-            onPress={() => void Linking.openURL(`tel:${phone}`)}
-          />
-        ) : null}
+        <CallButton who={customer} phone={phone} />
       </View>
+      <ErrorLine error={leave.error} />
       {over ? (
         <Button
           label="Leave it at the door"
@@ -626,87 +797,79 @@ function CantDeliver({
 
   return (
     <Sheet onClose={onClose}>
-      <ScrollView contentContainerStyle={{ gap: 14, padding: 20 }}>
-        {step === "choose" ? (
-          <>
-            <SheetTitle>What’s wrong?</SheetTitle>
-            {job.doorWait ? null : (
-              <OptionRow
-                label="Customer isn’t answering"
-                hint="You’re at the door and nobody comes"
-                onPress={() => setStep("no_answer")}
-              />
-            )}
-            {(["driver_issue", "food_issue"] as const).map((key) => (
-              <OptionRow
-                key={key}
-                label={CANT_DELIVER[key].label}
-                hint={CANT_DELIVER[key].hint}
-                onPress={() => setStep(key)}
-              />
-            ))}
-          </>
-        ) : step === "no_answer" ? (
-          <>
-            <SheetTitle>{`Try to reach ${customer} first`}</SheetTitle>
-            <SheetText>
-              Send a message or call. People often just miss the bell.
-            </SheetText>
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              <Button
-                label="Message"
-                variant="ghost"
-                className="h-12 flex-1"
-                onPress={() => {
-                  onClose();
-                  onChat();
-                }}
-              />
-              {phone ? (
-                <Button
-                  label="Call"
-                  variant="ghost"
-                  className="h-12 flex-1"
-                  onPress={() => void Linking.openURL(`tel:${phone}`)}
-                />
-              ) : null}
-            </View>
-            <SheetText>
-              {`Still no answer? Start a ${DOOR_WAIT_MINUTES}-minute wait at the door. We tell ${customer} you’re there. When the time is up you can leave the food, and it counts as delivered.`}
-            </SheetText>
-            {error ? <SheetError>{errorText(error)}</SheetError> : null}
-            <Button
-              label={`Start the ${DOOR_WAIT_MINUTES}-minute wait`}
-              busy={wait.isPending}
-              onPress={() => wait.mutate({ deliveryId: job.id })}
+      {step === "choose" ? (
+        <>
+          <SheetTitle>What’s wrong?</SheetTitle>
+          {job.doorWait ? null : (
+            <OptionRow
+              label="Customer isn’t answering"
+              hint="You’re at the door and nobody comes"
+              onPress={() => setStep("no_answer")}
             />
-          </>
-        ) : (
-          <>
-            <SheetTitle>{CANT_DELIVER[step].label}</SheetTitle>
-            <SheetText>
-              {`This ends the delivery and can’t be undone. ${customer} is told and refunded in full, and OpenDash is alerted.`}
-            </SheetText>
-            <SheetText>
-              {`You are still paid ${formatCents(job.basePayCents)} or more for the trip.${job.tipCents > 0 ? ` The ${formatCents(job.tipCents)} tip goes back to ${customer}.` : ""}`}
-            </SheetText>
-            <SheetText>{CANT_DELIVER[step].next}</SheetText>
-            {error ? <SheetError>{errorText(error)}</SheetError> : null}
-            <Button
-              label="End this delivery"
-              busy={fail.isPending}
-              onPress={() => fail.mutate({ deliveryId: job.id, reason: step })}
+          )}
+          {(["driver_issue", "food_issue"] as const).map((key) => (
+            <OptionRow
+              key={key}
+              label={CANT_DELIVER[key].label}
+              hint={CANT_DELIVER[key].hint}
+              onPress={() => setStep(key)}
             />
+          ))}
+        </>
+      ) : step === "no_answer" ? (
+        <>
+          <SheetTitle>{`Try to reach ${customer} first`}</SheetTitle>
+          <SheetText>
+            Send a message or call. People often just miss the bell.
+          </SheetText>
+          <View style={{ flexDirection: "row", gap: 8 }}>
             <Button
-              label="Go back"
-              variant="quiet"
-              className="h-11"
-              disabled={fail.isPending}
-              onPress={() => setStep("choose")}
+              label="Message"
+              badge={job.unread}
+              variant="ghost"
+              size="small"
+              flex={1}
+              onPress={() => {
+                onClose();
+                onChat();
+              }}
             />
-          </>
-        )}
-      </ScrollView>
+            <CallButton who={customer} phone={phone} />
+          </View>
+          <SheetText>
+            {`Still no answer? Start a ${DOOR_WAIT_MINUTES}-minute wait at the door. We tell ${customer} you’re there. When the time is up you can leave the food, and it counts as delivered.`}
+          </SheetText>
+          <ErrorLine error={error} />
+          <Button
+            label={`Start the ${DOOR_WAIT_MINUTES}-minute wait`}
+            busy={wait.isPending}
+            onPress={() => wait.mutate({ deliveryId: job.id })}
+          />
+        </>
+      ) : (
+        <>
+          <SheetTitle>{CANT_DELIVER[step].label}</SheetTitle>
+          <SheetText>
+            {`This ends the delivery and can’t be undone. ${customer} is told and refunded in full, and OpenDash is alerted.`}
+          </SheetText>
+          <SheetText>
+            {`You are still paid ${formatCents(job.basePayCents)} or more for the trip.${job.tipCents > 0 ? ` The ${formatCents(job.tipCents)} tip goes back to ${customer}.` : ""}`}
+          </SheetText>
+          <SheetText>{CANT_DELIVER[step].next}</SheetText>
+          <ErrorLine error={error} />
+          <Button
+            label="End this delivery"
+            busy={fail.isPending}
+            onPress={() => fail.mutate({ deliveryId: job.id, reason: step })}
+          />
+          <Button
+            label="Go back"
+            variant="ghost"
+            disabled={fail.isPending}
+            onPress={() => setStep("choose")}
+          />
+        </>
+      )}
     </Sheet>
   );
 }
@@ -721,8 +884,10 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
   const release = useMutation(
     trpc.courier.release.mutationOptions(mutationDefaults),
   );
-  const [checking, setChecking] = useState(false);
-  const [stuck, setStuck] = useState(false);
+  const [asking, setAsking] = useState<
+    "number" | "delivered" | "release" | "stuck" | null
+  >(null);
+  const close = () => setAsking(null);
   const atPickup = job.status === "claimed";
   const ready = job.orderStatus === "ready";
   const step = atPickup ? (job.arrivedAt ? 2 : 1) : 3;
@@ -736,6 +901,23 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
     next,
     job.vehicle === "foot" ? "walking" : "driving",
   );
+  // Until they are there, the way there comes first.
+  const near = !!me && !!next && metersBetween(me, next) < 150;
+  const travelling = !near && !job.doorWait && !(atPickup && job.arrivedAt);
+  const customer = job.dropoff.name.split(" ")[0] ?? "the customer";
+  const dropoffLine = [job.dropoff.line1, job.dropoff.line2]
+    .filter(Boolean)
+    .join(", ");
+  const message = (
+    <Button
+      label={`Message ${customer}`}
+      variant="ghost"
+      size="small"
+      flex={1}
+      badge={job.unread}
+      onPress={onChat}
+    />
+  );
   const map = next ? (
     <View className="gap-2">
       <TripMap
@@ -745,12 +927,12 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
         to={next}
         showsMe
       />
-      <Muted>
+      <Muted className="text-base">
         {route
           ? `About ${routeSummary(route)} from here.`
           : me
-            ? "Finding the route."
-            : "Turn on location to see your route here."}
+            ? "Finding the route…"
+            : "Your route shows here when location is on."}
       </Muted>
       {(atPickup ? job.pickup : job.dropoff).approximate ? (
         <Notice>
@@ -763,8 +945,11 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
 
   return (
     <>
-      <ScrollView contentContainerStyle={scrollContent}>
-        <View className="flex-row items-center justify-between">
+      <ScrollView
+        contentContainerStyle={scrollContent}
+        refreshControl={<Refresh onRefresh={refreshCourier} />}
+      >
+        <View className="flex-row items-center justify-between gap-3">
           <Chip tone="green">
             {`Step ${step} of 3 · ${step === 1 ? "Go to the restaurant" : step === 2 ? "Pick up" : "Drop off"}`}
           </Chip>
@@ -778,6 +963,9 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
           </View>
         </View>
 
+        <LocationOff>
+          {`Location is off, so ${customer} can’t see you coming.`}
+        </LocationOff>
         {job.doorWait ? (
           <DoorWaitCard job={job} wait={job.doorWait} onChat={onChat} />
         ) : null}
@@ -788,15 +976,6 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
         ) : null}
         {atPickup ? (
           <>
-            <Stop
-              label={`Pick up order #${job.orderNumber ?? ""}`}
-              name={job.pickup.name}
-              address={`${job.pickup.line1}, ${job.pickup.city}`}
-              phone={job.pickup.phone}
-              mapsApp={job.mapsApp}
-            >
-              {map}
-            </Stop>
             <Chip tone={ready ? "green" : "amber"}>
               {ready
                 ? "The order is ready"
@@ -804,8 +983,23 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
                   ? `Ready around ${timeOf(job.estimatedReadyAt)}`
                   : "Being prepared"}
             </Chip>
+            <Stop
+              label={`Pick up order #${job.orderNumber ?? ""}`}
+              name={job.pickup.name}
+              address={`${job.pickup.line1}, ${job.pickup.city}`}
+              mapsApp={job.mapsApp}
+              travelling={travelling}
+              contact={
+                <>
+                  <CallButton who="restaurant" phone={job.pickup.phone} />
+                  {message}
+                </>
+              }
+            >
+              {map}
+            </Stop>
             <Card className="gap-2">
-              <Muted className="font-semibold uppercase">Check the bag</Muted>
+              <CardTitle>Check the bag</CardTitle>
               {job.items.map((i) => (
                 <View key={i.id}>
                   <Body>
@@ -813,7 +1007,7 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
                     {i.name}
                   </Body>
                   {i.options.length > 0 ? (
-                    <Muted>{i.options.join(", ")}</Muted>
+                    <Muted className="text-base">{i.options.join(", ")}</Muted>
                   ) : null}
                 </View>
               ))}
@@ -826,37 +1020,38 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
             address={[job.dropoff.line1, job.dropoff.line2, job.dropoff.city]
               .filter(Boolean)
               .join(", ")}
-            phone={job.dropoff.phone}
             note={job.dropoff.notes}
             mapsApp={job.mapsApp}
+            travelling={travelling}
+            contact={
+              job.doorWait ? null : (
+                <>
+                  {message}
+                  <CallButton who={customer} phone={job.dropoff.phone} />
+                </>
+              )
+            }
           >
             {map}
           </Stop>
-        )}
-        {job.doorWait ? null : (
-          <Button
-            label={
-              job.unread > 0
-                ? `Message ${job.dropoff.name.split(" ")[0]} · ${job.unread} new`
-                : `Message ${job.dropoff.name.split(" ")[0]}`
-            }
-            variant={job.unread > 0 ? "primary" : "ghost"}
-            onPress={onChat}
-          />
         )}
       </ScrollView>
 
       <View className="border-border gap-2 border-t px-5 pt-4 pb-2">
         {atPickup ? (
           <>
+            <ErrorLine error={arrived.error} />
             {job.arrivedAt ? (
               <Button
                 label="I’ve picked it up"
-                onPress={() => setChecking(true)}
+                size="large"
+                onPress={() => setAsking("number")}
               />
             ) : (
               <Button
                 label="I’m at the restaurant"
+                size="large"
+                variant={travelling ? "ghost" : "primary"}
                 busy={arrived.isPending}
                 onPress={() => arrived.mutate({ deliveryId: job.id })}
               />
@@ -864,49 +1059,65 @@ function ActiveDelivery({ job, onChat }: { job: Active; onChat: () => void }) {
             <Button
               label="I can’t do this delivery"
               variant="quiet"
-              className="h-11"
-              busy={release.isPending}
-              onPress={() =>
-                Alert.alert(
-                  "Hand this delivery back?",
-                  "It is offered to other drivers straight away.",
-                  [
-                    { text: "Keep it", style: "cancel" },
-                    {
-                      text: "Hand it back",
-                      style: "destructive",
-                      onPress: () => release.mutate({ deliveryId: job.id }),
-                    },
-                  ],
-                )
-              }
+              size="small"
+              onPress={() => {
+                release.reset();
+                setAsking("release");
+              }}
             />
           </>
         ) : (
           <>
             <Button
               label="Mark delivered"
-              busy={delivered.isPending}
-              onPress={() => delivered.mutate({ deliveryId: job.id })}
+              size="large"
+              variant={travelling ? "ghost" : "primary"}
+              onPress={() => {
+                delivered.reset();
+                setAsking("delivered");
+              }}
             />
             <Button
               label="Can’t deliver?"
               variant="quiet"
-              className="h-11"
-              onPress={() => setStuck(true)}
+              size="small"
+              onPress={() => setAsking("stuck")}
             />
           </>
         )}
       </View>
-      {checking ? (
-        <PickupCheck job={job} onClose={() => setChecking(false)} />
+      {asking === "number" && atPickup ? (
+        <PickupCheck job={job} onClose={close} />
       ) : null}
-      {stuck ? (
-        <CantDeliver
-          job={job}
-          onChat={onChat}
-          onClose={() => setStuck(false)}
-        />
+      {asking === "delivered" ? (
+        <ConfirmSheet
+          title={`Delivered to ${dropoffLine}?`}
+          confirm="Yes, it’s delivered"
+          cancel="Not yet"
+          busy={delivered.isPending}
+          error={delivered.error}
+          onConfirm={() => delivered.mutate({ deliveryId: job.id })}
+          onClose={close}
+        >
+          {`This ends the delivery and tells ${customer} the food is there.`}
+        </ConfirmSheet>
+      ) : null}
+      {asking === "release" ? (
+        <ConfirmSheet
+          title="Hand this delivery back?"
+          confirm="Hand it back"
+          cancel="Keep it"
+          busy={release.isPending}
+          error={release.error}
+          onConfirm={() => release.mutate({ deliveryId: job.id })}
+          onClose={close}
+        >
+          It is offered to other drivers straight away, and you are not paid for
+          it.
+        </ConfirmSheet>
+      ) : null}
+      {asking === "stuck" ? (
+        <CantDeliver job={job} onChat={onChat} onClose={close} />
       ) : null}
     </>
   );
@@ -924,20 +1135,20 @@ const PERIODS = [
 function Earnings() {
   const q = useQuery(trpc.courier.earnings.queryOptions());
   const [period, setPeriod] = useState<Period>("week");
-  if (q.isLoading) return <Spinner />;
   const e = q.data;
-  if (!e) {
-    return (
-      <View className="flex-1 items-center justify-center gap-3 px-6">
-        <Body className="text-center">We couldn’t load your earnings.</Body>
-        <Button label="Try again" onPress={() => void q.refetch()} />
-      </View>
-    );
-  }
+  if (!e) return <LoadState query={q} what="your earnings" />;
   const t = e[period];
   return (
-    <ScrollView contentContainerStyle={scrollContent}>
-      <Choices options={PERIODS} value={period} onChange={setPeriod} />
+    <ScrollView
+      contentContainerStyle={scrollContent}
+      refreshControl={<Refresh onRefresh={() => q.refetch()} />}
+    >
+      <Choices
+        label="Show"
+        options={PERIODS}
+        value={period}
+        onChange={setPeriod}
+      />
       <View className="bg-accent gap-2 rounded-2xl p-4">
         <View>
           <Muted>Earned</Muted>
@@ -950,16 +1161,12 @@ function Earnings() {
         <Row label="Deliveries" value={String(t.deliveries)} />
       </View>
       <Card className="gap-0.5">
-        <Text className="text-foreground text-lg font-bold">
-          What customers think
-        </Text>
+        <CardTitle>What customers think</CardTitle>
         <Body className="font-semibold">{ratingText(e.rating)}</Body>
         <Muted>From your last 100 deliveries. It never affects your pay.</Muted>
       </Card>
 
-      <Text className="text-foreground mt-2 text-xl font-bold">
-        Pay statement
-      </Text>
+      <Heading>Pay statement</Heading>
       {e.days.length === 0 ? (
         <Card className="items-center border-dashed py-8">
           <Muted className="text-center text-base">
@@ -971,6 +1178,7 @@ function Earnings() {
         <Card className="gap-0 py-1">
           {e.days.map((d, i) => (
             <View
+              accessible
               key={d.day.toISOString()}
               className={
                 i > 0
@@ -978,7 +1186,7 @@ function Earnings() {
                   : "flex-row items-center justify-between py-3"
               }
             >
-              <View>
+              <View className="flex-1 pr-3">
                 <Body className="font-semibold">{dayOf(d.day)}</Body>
                 <Muted>
                   {d.deliveries}{" "}
@@ -994,7 +1202,7 @@ function Earnings() {
         </Card>
       )}
 
-      <Text className="text-foreground mt-2 text-xl font-bold">Past trips</Text>
+      <Heading>Past trips</Heading>
       {e.trips.length === 0 ? (
         <Card className="items-center border-dashed py-8">
           <Muted className="text-center text-base">
@@ -1005,6 +1213,7 @@ function Earnings() {
         <Card className="gap-0 py-1">
           {e.trips.map((d, i) => (
             <View
+              accessible
               key={d.id}
               className={
                 i > 0
@@ -1012,7 +1221,7 @@ function Earnings() {
                   : "flex-row items-center justify-between py-3"
               }
             >
-              <View>
+              <View className="flex-1 pr-3">
                 <Body className="font-semibold">{d.pickupName}</Body>
                 <Muted>
                   {dayOf(d.endedAt)} · {timeOf(d.endedAt)}
@@ -1062,11 +1271,13 @@ function DrivingCard({ profile }: { profile: Profile }) {
     avoidBridgesTunnels: profile.avoidBridgesTunnels,
     mapsApp: profile.mapsApp,
   };
+  // What was just picked shows at once, before the server answers.
+  const shown = save.isPending ? save.variables : current;
   const change = (patch: Partial<typeof current>) =>
-    save.mutate({ ...current, ...patch });
+    save.mutate({ ...shown, ...patch });
   return (
     <Card className="gap-4">
-      <Text className="text-foreground text-lg font-bold">How you deliver</Text>
+      <CardTitle>How you deliver</CardTitle>
       <View className="gap-2">
         <Muted className="font-semibold">Vehicle</Muted>
         <Choices
@@ -1076,16 +1287,18 @@ function DrivingCard({ profile }: { profile: Profile }) {
               string,
             ][]
           }
-          value={profile.vehicle}
+          label="Vehicle"
+          value={shown.vehicle}
           onChange={(vehicle) => change({ vehicle })}
         />
       </View>
       <View className="gap-2">
         <Muted className="font-semibold">Longest trip you’ll be offered</Muted>
         <Choices
+          label="Longest trip"
           options={DISTANCES}
           value={
-            DISTANCES.find(([d]) => d === (profile.maxTripMiles ?? 0))?.[0] ??
+            DISTANCES.find(([d]) => d === (shown.maxTripMiles ?? 0))?.[0] ??
             null
           }
           onChange={(d) => change({ maxTripMiles: d === 0 ? null : d })}
@@ -1094,15 +1307,12 @@ function DrivingCard({ profile }: { profile: Profile }) {
       <View className="flex-row items-center justify-between gap-3">
         <View className="flex-1">
           <Body className="font-semibold">Avoid bridges and tunnels</Body>
-          <Muted>
-            Saved now. Offers can only follow it once routes are mapped.
-          </Muted>
+          <Muted className="text-base">Not used for offers yet.</Muted>
         </View>
-        <Switch
-          accessibilityLabel="Avoid bridges and tunnels"
-          value={profile.avoidBridgesTunnels}
-          onValueChange={(v) => change({ avoidBridgesTunnels: v })}
-          trackColor={{ true: colors.green, false: colors.line }}
+        <Toggle
+          label="Avoid bridges and tunnels"
+          value={shown.avoidBridgesTunnels}
+          onChange={(v) => change({ avoidBridgesTunnels: v })}
         />
       </View>
       <View className="gap-2">
@@ -1112,10 +1322,12 @@ function DrivingCard({ profile }: { profile: Profile }) {
             ["apple", "Apple Maps"],
             ["google", "Google Maps"],
           ]}
-          value={profile.mapsApp}
+          label="Directions open in"
+          value={shown.mapsApp}
           onChange={(mapsApp) => change({ mapsApp })}
         />
       </View>
+      <ErrorLine error={save.error} />
     </Card>
   );
 }
@@ -1124,18 +1336,19 @@ function Account({ me }: { me: Me }) {
   const profile = useQuery(trpc.courier.profile.queryOptions());
   const p = profile.data;
   return (
-    <ScrollView
-      contentContainerStyle={scrollContent}
-      keyboardShouldPersistTaps="handled"
-    >
+    <FormScroll>
       <ProfileCard me={me} />
       <SoundCard owner="driver" />
-      {p ? <DrivingCard profile={p} /> : null}
+      {p ? (
+        <DrivingCard profile={p} />
+      ) : (
+        <Card>
+          <LoadState query={profile} what="your driving settings" />
+        </Card>
+      )}
       {p ? (
         <Card className="gap-1.5">
-          <Text className="text-foreground text-lg font-bold">
-            How pay works
-          </Text>
+          <CardTitle>How pay works</CardTitle>
           <Muted className="text-base">
             Set by {p.operatorName}. Pay follows the trip from the restaurant to
             the customer, so every driver is offered the same amount.
@@ -1150,21 +1363,21 @@ function Account({ me }: { me: Me }) {
           />
           <Row label="Per mile" value={formatCents(p.rates.payPerMileCents)} />
           <Row
-            label="Never less per hour, from accepting"
+            label="Minimum hourly pay, counted from when you accept"
             value={formatCents(p.rates.minHourlyCents)}
           />
-          <Muted>You keep the whole tip on top.</Muted>
+          <Body>You keep the whole tip on top.</Body>
         </Card>
       ) : null}
       <Card className="gap-2">
-        <Text className="text-foreground text-lg font-bold">Payouts</Text>
+        <CardTitle>Payouts</CardTitle>
         <Muted className="text-base">
           Test payments are on, so no money moves yet. Adding a bank account for
           weekly payouts arrives with real payments.
         </Muted>
       </Card>
       <AccountEnd />
-    </ScrollView>
+    </FormScroll>
   );
 }
 
@@ -1204,17 +1417,18 @@ export function CourierApp({ me }: { me: Me }) {
   // its time is up.
   const [loudOffer, setLoudOffer] = useState<string | null>(null);
   const [expiredOffer, setExpiredOffer] = useState<string | null>(null);
-  const [missed, setMissed] = useState(false);
+  /** Something they have to know about a delivery that is gone now. */
+  const [notice, setNotice] = useState<string | null>(null);
   const pending = home.data?.offer ?? null;
   const offer =
     !job && pending && pending.offerId !== expiredOffer ? pending : null;
   useNewIds(home.data ? (offer ? [offer.offerId] : []) : undefined, () => {
     if (!offer) return;
     setLoudOffer(offer.offerId);
-    setMissed(false);
+    setNotice(null);
     Keyboard.dismiss();
     announce(
-      `New offer. ${spoken(offer.payCents)} including ${offer.tipCents > 0 ? `${spoken(offer.tipCents)} tip` : "no tip"}.${offer.miles ? ` ${offer.miles} miles.` : ""}`,
+      `New offer. ${spoken(offer.payCents)} including ${offer.tipCents > 0 ? `${spoken(offer.tipCents)} tip` : "no tip"}.${offer.miles ? ` ${offer.miles} mile trip to ${offer.dropoffLine1}.` : ""}`,
     );
   });
 
@@ -1247,6 +1461,15 @@ export function CourierApp({ me }: { me: Me }) {
     job?.id,
   );
 
+  // The chat has its own back button. An offer is answered, not left.
+  useBack(
+    offer
+      ? () => undefined
+      : !job && tab !== "deliveries"
+        ? () => setTab("deliveries")
+        : null,
+  );
+
   if (job?.orderId && chatting) {
     return (
       <ChatScreen
@@ -1268,10 +1491,14 @@ export function CourierApp({ me }: { me: Me }) {
         <OfferScreen
           key={offer.offerId}
           offer={offer}
+          sentAt={home.dataUpdatedAt}
           loud={loudOffer === offer.offerId}
+          onRefused={setNotice}
           onExpired={() => {
             setExpiredOffer(offer.offerId);
-            setMissed(true);
+            setNotice(
+              "You missed an offer. The time ran out, so it went to another driver. It doesn’t count against you.",
+            );
             stopSound("offer");
             announce("Time is up. The offer went to another driver.");
             void refreshCourier();
@@ -1296,60 +1523,45 @@ export function CourierApp({ me }: { me: Me }) {
         />
       )}
 
-      <View style={{ flex: 1, display: offer ? "none" : "flex" }}>
-        {!home.data ? (
-          <View className="flex-1 items-center justify-center gap-3 px-6">
-            {home.error ? (
-              <>
-                <Body className="text-center">
-                  We couldn’t load your deliveries. Check your connection.
-                </Body>
-                <Button label="Try again" onPress={() => void home.refetch()} />
-              </>
-            ) : (
-              <Spinner />
-            )}
-          </View>
-        ) : job ? (
-          <>
-            {home.data.paused ? (
-              <View className="px-5 pb-4">
-                <Notice>
-                  {`Your account is paused. Please finish this delivery as usual. You won’t get new ones after it. ${contactText(home.data.paused)}`}
-                </Notice>
+      <SheetsCovered.Provider value={!!offer}>
+        <View style={{ flex: 1, display: offer ? "none" : "flex" }}>
+          <ConnectionBanner query={home.isError ? home : active} />
+          {!home.data ? (
+            <LoadState query={home} what="your deliveries" />
+          ) : active.data === undefined ? (
+            <LoadState query={active} what="your delivery" />
+          ) : home.data.activeDeliveryId && !job && !home.isError ? (
+            <Spinner />
+          ) : job ? (
+            <>
+              {home.data.paused ? (
+                <View className="px-5 pb-4">
+                  <Notice>
+                    {`Your account is paused. Please finish this delivery as usual. You won’t get new ones after it. ${contactText(home.data.paused)}`}
+                  </Notice>
+                </View>
+              ) : null}
+              <ActiveDelivery job={job} onChat={() => setChatting(true)} />
+            </>
+          ) : (
+            <>
+              {notice ? (
+                <TopNotice onClose={() => setNotice(null)}>{notice}</TopNotice>
+              ) : null}
+              <View className="flex-1">
+                {tab === "deliveries" ? (
+                  <Deliveries home={home.data} onRefused={setNotice} />
+                ) : tab === "earnings" ? (
+                  <Earnings />
+                ) : (
+                  <Account me={me} />
+                )}
               </View>
-            ) : null}
-            <ActiveDelivery job={job} onChat={() => setChatting(true)} />
-          </>
-        ) : (
-          <>
-            {missed ? (
-              <View className="gap-2 px-5 pb-4">
-                <Notice>
-                  You missed an offer. The time ran out, so it went to another
-                  driver. It doesn’t count against you.
-                </Notice>
-                <Button
-                  label="OK"
-                  variant="ghost"
-                  className="h-12"
-                  onPress={() => setMissed(false)}
-                />
-              </View>
-            ) : null}
-            <View className="flex-1">
-              {tab === "deliveries" ? (
-                <Deliveries home={home.data} />
-              ) : tab === "earnings" ? (
-                <Earnings />
-              ) : (
-                <Account me={me} />
-              )}
-            </View>
-            <Tabs tabs={COURIER_TABS} value={tab} onChange={setTab} />
-          </>
-        )}
-      </View>
+              <Tabs tabs={COURIER_TABS} value={tab} onChange={setTab} />
+            </>
+          )}
+        </View>
+      </SheetsCovered.Provider>
     </Screen>
   );
 }

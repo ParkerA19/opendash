@@ -1,13 +1,21 @@
-import { useState } from "react";
-import { Alert, Text, View } from "react-native";
+import type { TextInput } from "react-native";
+import { useRef, useState } from "react";
+import { Text, View } from "react-native";
 import { useMutation } from "@tanstack/react-query";
-
-import { errorText } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { useAccounts } from "~/utils/accounts";
 import { queryClient, signOut, trpc } from "~/utils/api";
-import { Button, Card, Field, Muted } from "./ui";
+import {
+  Button,
+  Card,
+  CardTitle,
+  ConfirmSheet,
+  ErrorLine,
+  Field,
+  Muted,
+  phoneProblem,
+} from "./ui";
 
 type Me = NonNullable<RouterOutputs["me"]["get"]>;
 
@@ -15,6 +23,7 @@ type Me = NonNullable<RouterOutputs["me"]["get"]>;
 export function ProfileCard({ me }: { me: Me }) {
   const [name, setName] = useState(me.name);
   const [phone, setPhone] = useState(me.phone ?? "");
+  const phoneField = useRef<TextInput>(null);
   const save = useMutation(
     trpc.me.updateProfile.mutationOptions({
       onSuccess: () =>
@@ -22,15 +31,32 @@ export function ProfileCard({ me }: { me: Me }) {
     }),
   );
   const changed = name.trim() !== me.name || phone.trim() !== (me.phone ?? "");
+  // A number already on file can be changed but not emptied.
+  const badPhone =
+    phoneProblem(phone) ??
+    (me.phone && !phone.trim() ? "Enter a full phone number" : null);
   return (
     <Card className="gap-3">
-      <Text className="text-foreground text-lg font-bold">Your details</Text>
-      <Field label="Name" value={name} onChangeText={setName} />
+      <CardTitle>Your details</CardTitle>
       <Field
+        label="Name"
+        value={name}
+        onChangeText={setName}
+        autoComplete="name"
+        textContentType="name"
+        returnKeyType="next"
+        submitBehavior="submit"
+        onSubmitEditing={() => phoneField.current?.focus()}
+      />
+      <Field
+        ref={phoneField}
         label="Phone"
         value={phone}
         onChangeText={setPhone}
         keyboardType="phone-pad"
+        autoComplete="tel"
+        textContentType="telephoneNumber"
+        error={changed ? badPhone : null}
       />
       <View className="gap-0.5">
         <Muted className="font-semibold">Sign-in email</Muted>
@@ -39,64 +65,85 @@ export function ProfileCard({ me }: { me: Me }) {
           You sign in with a code sent to this email. There is no password.
         </Muted>
       </View>
-      {save.error ? (
-        <Text accessibilityRole="alert" className="text-destructive text-base">
-          {errorText(save.error)}
-        </Text>
-      ) : null}
-      {changed || save.isSuccess ? (
+      <ErrorLine error={save.error} />
+      {changed ? (
         <Button
-          label={changed ? "Save details" : "Saved"}
-          variant={changed ? "primary" : "ghost"}
+          label={badPhone ?? "Save details"}
           busy={save.isPending}
-          disabled={!changed || name.trim().length < 1}
+          disabled={name.trim().length < 1 || !!badPhone}
           onPress={() =>
             save.mutate({
               name: name.trim(),
-              phone: phone.trim().length >= 7 ? phone.trim() : undefined,
+              phone: phone.trim() || undefined,
             })
           }
         />
+      ) : save.isSuccess ? (
+        <Muted accessibilityLiveRegion="polite" className="text-base">
+          ✓ Saved
+        </Muted>
       ) : null}
     </Card>
   );
 }
 
+/** What signing out means, said the same way in both places that offer it. */
+export const SIGN_OUT_TEXT =
+  "It is taken off this phone. To come back, sign in again with a code sent to your email.";
+
 /** Sign out, and delete the account for good. Every account page ends with this. */
 export function AccountEnd() {
   const { active } = useAccounts();
+  const [asking, setAsking] = useState<"signOut" | "delete" | null>(null);
+  const [leaving, setLeaving] = useState(false);
   const remove = useMutation(
-    trpc.me.deleteAccount.mutationOptions({
-      onSuccess: () => signOut(),
-      onError: (e) => Alert.alert("Couldn’t delete your account", errorText(e)),
-    }),
+    trpc.me.deleteAccount.mutationOptions({ onSuccess: () => signOut() }),
   );
   return (
     <View className="gap-3">
       <Button
-        label={`Sign out${active ? ` of ${active.title}` : ""}`}
+        label="Sign out"
         variant="ghost"
-        onPress={() => signOut()}
+        onPress={() => setAsking("signOut")}
       />
       <Button
         label="Delete my account"
         variant="quiet"
-        busy={remove.isPending}
-        onPress={() =>
-          Alert.alert(
-            "Delete your account?",
-            "Your name, email, phone and saved addresses are removed for good, and you lose access. Past orders stay in the restaurant’s and driver’s records without your details.",
-            [
-              { text: "Keep my account", style: "cancel" },
-              {
-                text: "Delete",
-                style: "destructive",
-                onPress: () => remove.mutate(),
-              },
-            ],
-          )
-        }
+        onPress={() => {
+          remove.reset();
+          setAsking("delete");
+        }}
       />
+      {asking === "signOut" ? (
+        <ConfirmSheet
+          title={`Sign out of ${active?.title ?? "this account"}?`}
+          confirm="Sign out"
+          cancel="Stay signed in"
+          busy={leaving}
+          onConfirm={() => {
+            setLeaving(true);
+            signOut();
+          }}
+          onClose={() => setAsking(null)}
+        >
+          {SIGN_OUT_TEXT}
+        </ConfirmSheet>
+      ) : null}
+      {asking === "delete" ? (
+        <ConfirmSheet
+          title="Delete your account?"
+          confirm="Delete my account"
+          cancel="Keep my account"
+          busy={remove.isPending || remove.isSuccess}
+          error={remove.error}
+          onConfirm={() => remove.mutate()}
+          onClose={() => setAsking(null)}
+        >
+          Your name, email, phone and saved addresses are removed for good, and
+          you lose access. Past orders stay in the restaurant’s and driver’s
+          records without your details.
+        </ConfirmSheet>
+      ) : null}
     </View>
   );
 }

@@ -28,6 +28,8 @@ const COOKIE_KEY = "opendash.tracking.cookie";
 const SEND_EVERY_MS = 5000;
 
 let position: Position | null = null;
+/** Whether the phone lets us see where it is. Null until we have asked. */
+let allowed: boolean | null = null;
 let lastSent = 0;
 const listeners = new Set<() => void>();
 
@@ -85,6 +87,20 @@ TaskManager.defineTask<{ locations?: Location.LocationObject[] }>(
 );
 
 let watcher: Location.LocationSubscription | null = null;
+
+/** Checks whether location is on for the app and for the phone. */
+async function checkAllowed() {
+  const [app, phone] = await Promise.all([
+    Location.getForegroundPermissionsAsync(),
+    Location.hasServicesEnabledAsync(),
+  ]);
+  allowed = app.granted && phone;
+  // An old position says nothing about where they are now.
+  if (!allowed) position = null;
+  listeners.forEach((l) => l());
+  return allowed;
+}
+
 /** What the driver's screen asks for, and what is actually running. */
 let wanted: TrackingMode = "off";
 let running: TrackingMode = "off";
@@ -143,8 +159,8 @@ async function start(mode: Exclude<TrackingMode, "off">) {
   const cookie = authClient.getCookie();
   if (cookie) SecureStore.setItem(COOKIE_KEY, cookie);
 
-  const foreground = await Location.requestForegroundPermissionsAsync();
-  if (!foreground.granted) return;
+  await Location.requestForegroundPermissionsAsync();
+  if (!(await checkAllowed())) return;
   running = mode;
 
   if (mode === "online") {
@@ -165,7 +181,16 @@ async function start(mode: Exclude<TrackingMode, "off">) {
 }
 
 // Leaving for Maps is the moment background tracking matters most.
-AppState.addEventListener("change", () => void ensureBackground());
+AppState.addEventListener("change", (state) => {
+  void ensureBackground();
+  // They may be back from switching location on, or off, in Settings.
+  if (state !== "active" || wanted === "off" || allowed === null) return;
+  void checkAllowed()
+    .then((on) => {
+      if (on && running === "off") setTracking(wanted);
+    })
+    .catch(() => undefined);
+});
 
 /**
  * Moves tracking to the mode asked for. Changes run one after another, so a
@@ -192,6 +217,17 @@ export function useDriverTracking(mode: TrackingMode) {
       if (wanted !== "delivery") setTracking("off");
     },
     [],
+  );
+}
+
+/** True once we know the phone doesn't let us see where it is. */
+export function useLocationOff() {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => allowed === false,
   );
 }
 

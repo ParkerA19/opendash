@@ -1,10 +1,8 @@
 import { useState } from "react";
 import {
   AccessibilityInfo,
-  Alert,
   Pressable,
   ScrollView,
-  Switch,
   Text,
   View,
 } from "react-native";
@@ -14,7 +12,6 @@ import type { DishState } from "@opendash/validators";
 import {
   DISH_STATE_LABEL,
   DISH_STATES,
-  errorText,
   formatCents,
 } from "@opendash/validators";
 
@@ -25,17 +22,20 @@ import {
   Button,
   Card,
   Choices,
-  colors,
+  ErrorLine,
   Field,
+  Heading,
+  LoadState,
   Muted,
   Notice,
   OptionRow,
+  Refresh,
   scrollContent,
   Sheet,
-  SheetError,
   SheetText,
   SheetTitle,
-  Spinner,
+  Stepper,
+  Toggle,
 } from "./ui";
 
 type Section = RouterOutputs["kitchen"]["menu"][number];
@@ -67,15 +67,12 @@ function Step({
   children: React.ReactNode;
 }) {
   return (
-    <ScrollView
-      keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ gap: 12, padding: 20 }}
-    >
+    <>
       <SheetTitle>{title}</SheetTitle>
       {children}
-      {error ? <SheetError>{errorText(error)}</SheetError> : null}
-      <Button label={back} variant="quiet" className="h-12" onPress={onBack} />
-    </ScrollView>
+      <ErrorLine error={error} />
+      <Button label={back} variant="quiet" size="small" onPress={onBack} />
+    </>
   );
 }
 
@@ -232,6 +229,7 @@ function GroupStep({
       />
       <SheetText>Does the customer have to choose?</SheetText>
       <Choices
+        label="Does the customer have to choose?"
         options={[
           ["yes", "Yes, required"],
           ["no", "No, optional"],
@@ -240,35 +238,13 @@ function GroupStep({
         onChange={(v) => setRequired(v === "yes")}
       />
       <SheetText>How many can they choose at most?</SheetText>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-        <Button
-          label="−"
-          accessibilityLabel="One fewer"
-          variant="ghost"
-          disabled={max <= 1}
-          onPress={() => setMax(max - 1)}
-        />
-        <Text
-          accessibilityLabel={`Up to ${max}`}
-          accessibilityLiveRegion="polite"
-          style={{
-            minWidth: 32,
-            textAlign: "center",
-            fontSize: 20,
-            fontWeight: "700",
-            color: colors.ink,
-          }}
-        >
-          {max}
-        </Text>
-        <Button
-          label="+"
-          accessibilityLabel="One more"
-          variant="ghost"
-          disabled={max >= 10}
-          onPress={() => setMax(max + 1)}
-        />
-      </View>
+      <Stepper
+        one="choice at most"
+        value={max}
+        min={1}
+        max={10}
+        onChange={setMax}
+      />
       <Button
         label={group ? "Save group" : "Next: add the first choice"}
         busy={busy}
@@ -587,7 +563,7 @@ function DishSheet({
               move.mutateAsync({ restaurantId, itemId: dish.id, direction })
             }
           />
-          {move.error ? <SheetError>{errorText(move.error)}</SheetError> : null}
+          <ErrorLine error={move.error} />
           <Button
             label="Delete dish"
             variant="ghost"
@@ -698,18 +674,17 @@ function DishSheet({
                 onPress={() => go({ at: "optionForm", group: at, option: i })}
               />
             </View>
-            <Switch
-              accessibilityLabel={`${o.name} available`}
+            <Toggle
+              label={`${o.name} available`}
               value={o.isAvailable}
               disabled={setOption.isPending}
-              onValueChange={(isAvailable) =>
+              onChange={(isAvailable) =>
                 setOption.mutate({
                   restaurantId,
                   optionId: o.id,
                   isAvailable,
                 })
               }
-              trackColor={{ true: colors.green, false: colors.line }}
             />
           </View>
         ))}
@@ -917,21 +892,12 @@ export function Menu({ restaurantId }: { restaurantId: string }) {
   const setState = useMutation(
     trpc.kitchen.setItemState.mutationOptions({
       onSettled: refreshKitchen,
-      onError: (e) => Alert.alert("That didn’t work", errorText(e)),
     }),
   );
   const [open, setOpen] = useState<Open | null>(null);
   const close = () => setOpen(null);
-  if (menu.isLoading) return <Spinner />;
   const sections = menu.data;
-  if (!sections) {
-    return (
-      <View className="flex-1 items-center justify-center gap-3 px-6">
-        <Body className="text-center">We couldn’t load your menu.</Body>
-        <Button label="Try again" onPress={() => void menu.refetch()} />
-      </View>
-    );
-  }
+  if (!sections) return <LoadState query={menu} what="your menu" />;
   // Looked up each time, so an open sheet follows what was just saved.
   const inSection =
     open?.what === "dish"
@@ -950,7 +916,10 @@ export function Menu({ restaurantId }: { restaurantId: string }) {
       : item.state;
 
   return (
-    <ScrollView contentContainerStyle={scrollContent}>
+    <ScrollView
+      contentContainerStyle={scrollContent}
+      refreshControl={<Refresh onRefresh={() => menu.refetch()} />}
+    >
       <Muted className="text-base">
         Ran out of something? Press “Sold out today” and it comes back by itself
         tomorrow. “Hidden” takes a dish off the menu until you bring it back.
@@ -966,17 +935,14 @@ export function Menu({ restaurantId }: { restaurantId: string }) {
       {sections.map((s) => (
         <View key={s.id} className="gap-2">
           <View className="flex-row items-center justify-between gap-3">
-            <Text
-              accessibilityRole="header"
-              className="text-foreground flex-1 text-xl font-bold"
-            >
-              {s.name}
-            </Text>
+            <View className="flex-1">
+              <Heading>{s.name}</Heading>
+            </View>
             <Button
               label="Edit section"
               accessibilityLabel={`Edit the ${s.name} section`}
               variant="quiet"
-              className="h-11 px-2"
+              size="small"
               onPress={() => setOpen({ what: "section", id: s.id })}
             />
           </View>
@@ -1001,8 +967,10 @@ export function Menu({ restaurantId }: { restaurantId: string }) {
                   className="flex-row items-center gap-3 active:opacity-70"
                 >
                   <View className="flex-1">
-                    <Body className="font-semibold">{item.name}</Body>
-                    <Muted>
+                    <Text className="text-foreground text-lg font-semibold">
+                      {item.name}
+                    </Text>
+                    <Muted className="text-base">
                       {formatCents(item.priceCents)}
                       {item.optionSummary ? " · Has choices" : ""}
                     </Muted>
@@ -1016,8 +984,9 @@ export function Menu({ restaurantId }: { restaurantId: string }) {
                     {`Shows as sold out: too few choices left under ${item.outOfChoices}.`}
                   </Notice>
                 ) : null}
-                <View accessibilityLabel={`${item.name} is`}>
+                <View className="gap-2">
                   <Choices
+                    label={item.name}
                     options={STATES}
                     value={stateOf(item)}
                     onChange={(state) => {
@@ -1025,13 +994,16 @@ export function Menu({ restaurantId }: { restaurantId: string }) {
                       setState.mutate({ restaurantId, itemId: item.id, state });
                     }}
                   />
+                  {setState.variables?.itemId === item.id ? (
+                    <ErrorLine error={setState.error} />
+                  ) : null}
                 </View>
               </View>
             ))}
             <Button
               label={`Add a dish to ${s.name}`}
               variant="quiet"
-              className="h-11"
+              size="small"
               onPress={() => setOpen({ what: "newDish", sectionId: s.id })}
             />
           </Card>

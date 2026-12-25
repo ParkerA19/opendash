@@ -25,7 +25,12 @@ import {
   orderEvent,
   VEHICLES,
 } from "@opendash/db/schema";
-import { DOOR_WAIT_MINUTES, DRIVER_FAIL_REASONS } from "@opendash/validators";
+import {
+  DOOR_WAIT_MINUTES,
+  DRIVER_FAIL_REASONS,
+  estimateTrip,
+  straightLineMiles,
+} from "@opendash/validators";
 
 import type { Db, DbOrTx } from "../lib/db";
 import { requireCourier } from "../lib/access";
@@ -62,11 +67,33 @@ type Job = typeof delivery.$inferSelect & {
   order?: { status: string; estimatedReadyAt: Date | null } | null;
 };
 
+/** A driver's position older than this says nothing about where they are. */
+const POSITION_FRESH_MS = 10 * 60 * 1000;
+
+/** How far this driver is from places, by road, going by their last position. */
+async function distanceFrom(db: Db, userId: string) {
+  const p = await db.query.courierProfile.findFirst({
+    where: eq(courierProfile.userId, userId),
+    with: { coop: true },
+  });
+  const fresh =
+    p?.lastSeenAt != null &&
+    Date.now() - p.lastSeenAt.getTime() <= POSITION_FRESH_MS;
+  return (to: { lat: number | null; lng: number | null }) => {
+    if (!p || !fresh) return null;
+    const miles = straightLineMiles({ lat: p.lastLat, lng: p.lastLng }, to);
+    return miles == null ? null : estimateTrip(miles, p.coop).miles;
+  };
+}
+
 /**
  * Everything a driver is shown before deciding: pay, tip, both addresses,
  * the distance and the time. New York City requires all of it up front.
  */
-function describeJob(d: Job) {
+function describeJob(
+  d: Job,
+  milesTo: Awaited<ReturnType<typeof distanceFrom>>,
+) {
   return {
     id: d.id,
     pickupName: d.pickupName,
@@ -75,6 +102,11 @@ function describeJob(d: Job) {
     dropoffLine1: d.dropoffLine1,
     dropoffLine2: d.dropoffLine2,
     dropoffCity: d.dropoffCity,
+    /** From this driver to the restaurant, or null when that isn't known. */
+    pickupMiles: milesTo({ lat: d.pickupLat, lng: d.pickupLng }),
+    /** Where both stops are on the map. */
+    pickupPoint: { lat: d.pickupLat, lng: d.pickupLng },
+    dropoffPoint: { lat: d.dropoffLat, lng: d.dropoffLng },
     miles: d.tripMiles,
     minutes: d.tripMinutes,
     basePayCents: d.basePayCents,
@@ -170,36 +202,38 @@ export const courierRouter = {
       await advanceMatching(ctx.db, courier.coopId);
     }
 
-    const [doneToday, active, ended, offer, open, contact] = await Promise.all([
-      ctx.db.query.delivery.findMany({
-        where: paidTrips(me, startOfDay()),
-      }),
-      activeDelivery(ctx.db, me),
-      justEnded(ctx.db, me),
-      courier.state === "available" && !courier.paused
-        ? ctx.db.query.deliveryOffer.findFirst({
-            where: and(
-              eq(deliveryOffer.courierId, me),
-              eq(deliveryOffer.status, "pending"),
-              gte(deliveryOffer.expiresAt, now),
-            ),
-            with: { delivery: { with: { order: true } } },
-          })
-        : Promise.resolve(undefined),
-      courier.state === "offline" || courier.paused
-        ? Promise.resolve([])
-        : ctx.db.query.delivery.findMany({
-            where: and(
-              eq(delivery.coopId, courier.coopId),
-              eq(delivery.status, "open"),
-              or(isNull(delivery.matchFrom), lte(delivery.matchFrom, now)),
-              lte(delivery.openToAllAt, now),
-            ),
-            orderBy: asc(delivery.createdAt),
-            with: { order: true },
-          }),
-      courier.paused ? operatorContact(ctx.db, courier.coopId) : null,
-    ]);
+    const [doneToday, active, ended, offer, open, contact, milesTo] =
+      await Promise.all([
+        ctx.db.query.delivery.findMany({
+          where: paidTrips(me, startOfDay()),
+        }),
+        activeDelivery(ctx.db, me),
+        justEnded(ctx.db, me),
+        courier.state === "available" && !courier.paused
+          ? ctx.db.query.deliveryOffer.findFirst({
+              where: and(
+                eq(deliveryOffer.courierId, me),
+                eq(deliveryOffer.status, "pending"),
+                gte(deliveryOffer.expiresAt, now),
+              ),
+              with: { delivery: { with: { order: true } } },
+            })
+          : Promise.resolve(undefined),
+        courier.state === "offline" || courier.paused
+          ? Promise.resolve([])
+          : ctx.db.query.delivery.findMany({
+              where: and(
+                eq(delivery.coopId, courier.coopId),
+                eq(delivery.status, "open"),
+                or(isNull(delivery.matchFrom), lte(delivery.matchFrom, now)),
+                lte(delivery.openToAllAt, now),
+              ),
+              orderBy: asc(delivery.createdAt),
+              with: { order: true },
+            }),
+        courier.paused ? operatorContact(ctx.db, courier.coopId) : null,
+        distanceFrom(ctx.db, me),
+      ]);
 
     return {
       state: courier.state,
@@ -222,12 +256,17 @@ export const courierRouter = {
               offerId: offer.id,
               expiresAt: offer.expiresAt,
               offeredAt: offer.createdAt,
-              ...describeJob(offer.delivery),
+              /** Counted here, because a phone's own clock can be wrong. */
+              secondsLeft: Math.max(
+                0,
+                Math.ceil((offer.expiresAt.getTime() - Date.now()) / 1000),
+              ),
+              ...describeJob(offer.delivery, milesTo),
             }
           : null,
       open: open
         .filter((d) => d.id !== offer?.deliveryId)
-        .map((d) => describeJob(d)),
+        .map((d) => describeJob(d, milesTo)),
     };
   }),
 

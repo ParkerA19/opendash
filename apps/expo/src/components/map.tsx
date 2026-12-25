@@ -23,7 +23,7 @@ export function place(
     : null;
 }
 
-function metersBetween(a: Position, b: Position) {
+export function metersBetween(a: Position, b: Position) {
   const rad = Math.PI / 180;
   const x =
     (b.longitude - a.longitude) *
@@ -104,6 +104,7 @@ function Pin({ letter, solid }: { letter: string; solid: boolean }) {
       }}
     >
       <Text
+        allowFontScaling={false}
         style={{
           color: solid ? "#ffffff" : colors.green,
           fontWeight: "700",
@@ -127,6 +128,7 @@ export function TripMap({
   to,
   driver,
   showsMe = false,
+  still = false,
   height = 220,
 }: {
   /** The places to pin, such as the restaurant and the customer. */
@@ -138,6 +140,8 @@ export function TripMap({
   /** The driver's position, drawn as a marker. Leave out on the driver's phone. */
   driver?: (Position & { label: string }) | null;
   showsMe?: boolean;
+  /** Only a picture: touches go to the screen around it. */
+  still?: boolean;
   height?: number;
 }) {
   const map = useRef<MapView>(null);
@@ -156,7 +160,7 @@ export function TripMap({
     const timer = setTimeout(() => {
       map.current?.fitToCoordinates(points, {
         edgePadding: { top: 50, right: 50, bottom: 50, left: 50 },
-        animated: true,
+        animated: !still,
       });
     }, 300);
     return () => clearTimeout(timer);
@@ -167,7 +171,11 @@ export function TripMap({
   if (!first) return null;
 
   return (
+    // The line of text under every map says the same thing in words.
     <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      pointerEvents={still ? "none" : "auto"}
       style={{
         height,
         borderRadius: 16,

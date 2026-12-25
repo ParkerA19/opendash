@@ -30,7 +30,7 @@ export function AddressQuestion({
         padding: 14,
         borderRadius: 12,
         borderWidth: 1,
-        borderColor: colors.line,
+        borderColor: colors.edge,
         backgroundColor: colors.soft,
       }}
     >

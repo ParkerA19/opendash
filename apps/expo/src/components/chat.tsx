@@ -10,11 +10,18 @@ import {
 } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
-import { errorText } from "@opendash/validators";
-
 import { queryClient, trpc } from "~/utils/api";
 import { Header } from "./header";
-import { colors, Muted, Screen, Spinner, timeOf } from "./ui";
+import {
+  colors,
+  ConnectionBanner,
+  ErrorLine,
+  LoadState,
+  Muted,
+  Screen,
+  timeOf,
+  useBack,
+} from "./ui";
 
 /**
  * Texts between a customer and the driver bringing their order. Both sides
@@ -44,6 +51,7 @@ export function ChatScreen({
     }),
   );
   const t = q.data;
+  useBack(onBack);
   const body = text.trim();
 
   return (
@@ -54,8 +62,9 @@ export function ChatScreen({
         eyebrow={t ? `Order #${t.orderNumber}` : " "}
         title={t ? t.otherName : "Messages"}
       />
-      {q.isLoading ? (
-        <Spinner />
+      <ConnectionBanner query={q} />
+      {!t ? (
+        <LoadState query={q} what="your messages" />
       ) : (
         <KeyboardAvoidingView
           behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -73,16 +82,18 @@ export function ChatScreen({
             }}
             keyboardShouldPersistTaps="handled"
           >
-            {t?.messages.length === 0 ? (
+            {t.messages.length === 0 ? (
               <Muted className="text-center text-base">
                 {t.role === "customer"
                   ? "Tell your driver anything that helps, like which door or where to leave it."
                   : "Ask the customer anything you need, like a gate code."}
               </Muted>
             ) : null}
-            {t?.messages.map((m) => (
+            {t.messages.map((m) => (
               <View
                 key={m.id}
+                accessible
+                accessibilityLabel={`${m.mine ? "You" : t.otherName}, ${timeOf(m.createdAt)}: ${m.body}`}
                 style={{
                   alignSelf: m.mine ? "flex-end" : "flex-start",
                   maxWidth: "82%",
@@ -112,7 +123,12 @@ export function ChatScreen({
               </View>
             ))}
           </ScrollView>
-          {t?.open ? (
+          {send.error ? (
+            <View style={{ paddingHorizontal: 20, paddingBottom: 8 }}>
+              <ErrorLine error={send.error} />
+            </View>
+          ) : null}
+          {t.open ? (
             <View
               style={{
                 flexDirection: "row",
@@ -136,9 +152,9 @@ export function ChatScreen({
                 style={{
                   flex: 1,
                   minHeight: 48,
-                  maxHeight: 120,
+                  maxHeight: 140,
                   borderWidth: 1,
-                  borderColor: colors.line,
+                  borderColor: colors.edge,
                   borderRadius: 24,
                   paddingHorizontal: 16,
                   paddingTop: 12,
@@ -154,19 +170,22 @@ export function ChatScreen({
                 disabled={!body || send.isPending}
                 onPress={() => send.mutate({ orderId, body })}
                 style={{
-                  height: 48,
+                  minHeight: 48,
                   paddingHorizontal: 18,
                   borderRadius: 24,
                   alignItems: "center",
                   justifyContent: "center",
-                  backgroundColor: colors.green,
-                  opacity: !body || send.isPending ? 0.5 : 1,
+                  backgroundColor: body ? colors.green : colors.off,
                 }}
               >
                 <Text
-                  style={{ color: "#FFFFFF", fontSize: 16, fontWeight: "600" }}
+                  style={{
+                    color: body ? "#FFFFFF" : colors.ink,
+                    fontSize: 16,
+                    fontWeight: "600",
+                  }}
                 >
-                  Send
+                  {send.isPending ? "Sending…" : "Send"}
                 </Text>
               </Pressable>
             </View>
@@ -184,14 +203,6 @@ export function ChatScreen({
               </Muted>
             </View>
           )}
-          {send.error ? (
-            <Text
-              accessibilityRole="alert"
-              className="text-destructive px-5 pb-2 text-base"
-            >
-              {errorText(send.error)}
-            </Text>
-          ) : null}
         </KeyboardAvoidingView>
       )}
     </Screen>

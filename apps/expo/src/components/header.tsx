@@ -1,14 +1,14 @@
 import { Pressable, Text, View } from "react-native";
 
 import { AccountButton } from "./account-switcher";
-import { Muted, Title } from "./ui";
+import { Badge, colors, Muted, Title } from "./ui";
 
 /** The top of every signed-in screen: where you are, and whose account. */
 export function Header({
   eyebrow,
   title,
   onBack,
-  backLabel = "Back",
+  backLabel = "the last screen",
 }: {
   eyebrow?: string;
   title: string;
@@ -20,10 +20,10 @@ export function Header({
       {onBack ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={backLabel}
-          hitSlop={12}
+          accessibilityLabel={`Back to ${backLabel.toLowerCase()}`}
+          hitSlop={{ left: 12, right: 24 }}
           onPress={onBack}
-          className="mb-2 self-start active:opacity-70"
+          className="min-h-11 justify-center self-start active:opacity-70"
         >
           <Text className="text-primary text-base font-semibold">
             ‹ {backLabel}
@@ -33,7 +33,7 @@ export function Header({
       <View className="flex-row items-center gap-3">
         <View className="flex-1">
           {eyebrow ? <Muted numberOfLines={1}>{eyebrow}</Muted> : null}
-          <Title numberOfLines={2}>{title}</Title>
+          <Title>{title}</Title>
         </View>
         <AccountButton />
       </View>
@@ -60,7 +60,7 @@ export function Tabs<T extends string>({
   return (
     <View
       accessibilityRole="tablist"
-      className="border-border flex-row border-t px-5 pt-2"
+      className="border-border flex-row border-t px-3"
     >
       {tabs.map(([key, label]) => {
         const mark = badge?.tab === key && badge.count > 0 ? badge : null;
@@ -71,36 +71,33 @@ export function Tabs<T extends string>({
             accessibilityLabel={mark ? `${label}, ${mark.says}` : label}
             accessibilityState={{ selected: value === key }}
             onPress={() => onChange(key)}
-            className="h-12 flex-1 flex-row items-center justify-center gap-1.5"
+            style={{
+              flex: 1,
+              minHeight: 52,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              paddingVertical: 10,
+              // A bar as well as the color, so the open tab always shows.
+              borderTopWidth: 3,
+              borderTopColor: value === key ? colors.green : "transparent",
+            }}
           >
             <Text
-              className={
-                value === key
-                  ? "text-primary text-base font-bold"
-                  : "text-muted-foreground text-base font-medium"
-              }
+              maxFontSizeMultiplier={1.6}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={{
+                flexShrink: 1,
+                fontSize: 16,
+                fontWeight: value === key ? "700" : "500",
+                color: value === key ? colors.green : colors.muted,
+              }}
             >
               {label}
             </Text>
-            {mark ? (
-              <View
-                style={{
-                  minWidth: 20,
-                  height: 20,
-                  borderRadius: 10,
-                  paddingHorizontal: 5,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: "#B3261E",
-                }}
-              >
-                <Text
-                  style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}
-                >
-                  {mark.count > 99 ? "99+" : mark.count}
-                </Text>
-              </View>
-            ) : null}
+            {mark ? <Badge count={mark.count} /> : null}
           </Pressable>
         );
       })}

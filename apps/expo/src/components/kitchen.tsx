@@ -1,13 +1,10 @@
-import { useState } from "react";
+import type { TextInput } from "react-native";
+import { useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
-  Alert,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
+  AppState,
   ScrollView,
-  Switch,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -15,7 +12,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import type { KitchenCancelReason } from "@opendash/validators";
 import {
   contactText,
-  errorText,
   formatCents,
   KITCHEN_CANCEL_REASONS,
   MORE_MINUTES,
@@ -35,7 +31,8 @@ import {
   useNewIds,
   useRepeat,
 } from "~/utils/alerts";
-import { trpc } from "~/utils/api";
+import { beforeLeaving, trpc } from "~/utils/api";
+import { readTime, sayTime } from "~/utils/hours";
 import { AccountEnd, ProfileCard } from "./account";
 import { AddressQuestion, useAddressCheck } from "./address-check";
 import { Header, Tabs } from "./header";
@@ -43,26 +40,38 @@ import { Menu, refreshKitchen } from "./kitchen-menu";
 import { ProblemChip, problemItems } from "./report-problem";
 import { SoundCard } from "./sound-card";
 import {
+  AddressFields,
   Body,
   Button,
   Card,
-  Chip,
+  CardTitle,
   Choices,
   colors,
+  ConfirmSheet,
+  ConnectionBanner,
   dayOf,
+  ErrorLine,
   Field,
+  FormScroll,
+  Heading,
+  LoadState,
   Muted,
   Notice,
   OptionRow,
+  phoneProblem,
+  Refresh,
+  refusal,
   Row,
   Screen,
   scrollContent,
   Sheet,
-  SheetError,
   SheetText,
   SheetTitle,
-  Spinner,
   timeOf,
+  Toggle,
+  TopNotice,
+  useBack,
+  useNow,
 } from "./ui";
 
 type Me = NonNullable<RouterOutputs["me"]["get"]>;
@@ -70,21 +79,153 @@ type Board = RouterOutputs["kitchen"]["board"];
 type BoardOrder = Board["orders"][number];
 type Profile = RouterOutputs["kitchen"]["profile"];
 
-const READY_IN = [10, 20, 30, 45];
+const READY_IN = [
+  [10, "10 min"],
+  [20, "20 min"],
+  [30, "30 min"],
+  [45, "45 min"],
+] as const;
 const REJECT_REASONS = ["Too busy right now", "Out of an item", "Closing soon"];
 
-const mutationDefaults = {
-  onSuccess: refreshKitchen,
-  onError: (e: unknown) => {
-    Alert.alert("That didn’t work", errorText(e));
-    void refreshKitchen();
-  },
-};
+/** How long "Mark ready" can be taken back before anybody is told. */
+const UNDO_MS = 5000;
 
-function minutesSince(date: Date | null) {
+function minutesSince(date: Date | null, now: number) {
   if (!date) return "";
-  const m = Math.max(0, Math.round((Date.now() - date.getTime()) / 60000));
+  const m = Math.max(0, Math.round((now - date.getTime()) / 60000));
   return m < 1 ? "just now" : `${m} min ago`;
+}
+
+/**
+ * Marks orders ready a few seconds late, so a slip of the thumb can be taken
+ * back before the driver and customer hear about it. Leaving the app or the
+ * account sends what is waiting straight away.
+ */
+function useMarkReady(onRefused: (why: string) => void) {
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const [waiting, setWaiting] = useState<string[]>([]);
+  /** Past the point of taking it back. */
+  const [sent, setSent] = useState<string[]>([]);
+  const [failed, setFailed] = useState<{ id: string; error: unknown } | null>(
+    null,
+  );
+  const mark = useMutation(
+    trpc.kitchen.markReady.mutationOptions({
+      onSuccess: refreshKitchen,
+      onError: (error, { orderId }) => {
+        const why = refusal(error);
+        if (why) onRefused(why);
+        else setFailed({ id: orderId, error });
+        void refreshKitchen();
+      },
+      onSettled: (_data, _error, { orderId }) => {
+        setWaiting((ids) => ids.filter((id) => id !== orderId));
+        setSent((ids) => ids.filter((id) => id !== orderId));
+      },
+    }),
+  );
+  const send = (orderId: string) => {
+    clearTimeout(timers.current.get(orderId));
+    timers.current.delete(orderId);
+    setSent((ids) => [...ids, orderId]);
+    return mark.mutateAsync({ orderId }).catch(() => undefined);
+  };
+  const flush = useRef(() => Promise.resolve([] as unknown[]));
+  useEffect(() => {
+    flush.current = () => Promise.all([...timers.current.keys()].map(send));
+  });
+  useEffect(() => {
+    const finish = () => flush.current();
+    beforeLeaving.add(finish);
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "background") void finish();
+    });
+    return () => {
+      beforeLeaving.delete(finish);
+      sub.remove();
+      void finish();
+    };
+  }, []);
+  return {
+    isWaiting: (id: string) => waiting.includes(id),
+    isSent: (id: string) => sent.includes(id),
+    errorFor: (id: string) => (failed?.id === id ? failed.error : null),
+    start: (id: string) => {
+      setFailed(null);
+      setWaiting((ids) => [...ids, id]);
+      timers.current.set(
+        id,
+        setTimeout(() => void send(id), UNDO_MS),
+      );
+    },
+    undo: (id: string) => {
+      // Too late once it has been sent.
+      if (!timers.current.has(id)) return;
+      clearTimeout(timers.current.get(id));
+      timers.current.delete(id);
+      setWaiting((ids) => ids.filter((x) => x !== id));
+    },
+  };
+}
+
+/** Turns a new order down, with a reason the customer reads. */
+function RejectSheet({
+  order,
+  onClose,
+  onRefused,
+}: {
+  order: BoardOrder;
+  onClose: () => void;
+  onRefused: (why: string) => void;
+}) {
+  const [reason, setReason] = useState<string | null>(null);
+  const reject = useMutation(
+    trpc.kitchen.reject.mutationOptions({
+      onSuccess: onClose,
+      onError: (e) => {
+        const why = refusal(e);
+        if (why) onRefused(why);
+      },
+      onSettled: refreshKitchen,
+    }),
+  );
+  return (
+    <Sheet
+      onClose={onClose}
+      footer={
+        <>
+          <ErrorLine error={reject.error} />
+          <Button
+            label={reason ? "Turn down and refund" : "Choose a reason"}
+            busy={reject.isPending}
+            disabled={!reason}
+            onPress={() => {
+              if (reason) reject.mutate({ orderId: order.id, reason });
+            }}
+          />
+          <Button
+            label="Keep the order"
+            variant="ghost"
+            disabled={reject.isPending}
+            onPress={onClose}
+          />
+        </>
+      }
+    >
+      <SheetTitle>{`Turn down order #${order.number}?`}</SheetTitle>
+      <SheetText>
+        {`${order.customerFirstName} is refunded in full and sees your reason.`}
+      </SheetText>
+      {REJECT_REASONS.map((r) => (
+        <OptionRow
+          key={r}
+          label={r}
+          selected={reason === r}
+          onPress={() => setReason(r)}
+        />
+      ))}
+    </Sheet>
+  );
 }
 
 /** Asks for more minutes on an order that is running late. */
@@ -104,23 +245,21 @@ function MoreTimeSheet({
   const driver = order.delivery?.courierFirstName;
   return (
     <Sheet onClose={onClose}>
-      <View style={{ gap: 14, padding: 20 }}>
-        <SheetTitle>How much longer?</SheetTitle>
-        <SheetText>
-          {`Order #${order.number} is due ${timeOf(order.estimatedReadyAt)}. ${order.customerFirstName}${driver ? ` and ${driver} are` : " is"} told the new time right away.`}
-        </SheetText>
-        {MORE_MINUTES.map((minutes) => (
-          <Button
-            key={minutes}
-            label={`${minutes} more minutes`}
-            variant="ghost"
-            busy={more.isPending && more.variables.minutes === minutes}
-            disabled={more.isPending}
-            onPress={() => more.mutate({ orderId: order.id, minutes })}
-          />
-        ))}
-        {more.error ? <SheetError>{errorText(more.error)}</SheetError> : null}
-      </View>
+      <SheetTitle>How much longer?</SheetTitle>
+      <SheetText>
+        {`Order #${order.number} is due ${timeOf(order.estimatedReadyAt)}. ${order.customerFirstName}${driver ? ` and ${driver} are` : " is"} told the new time right away.`}
+      </SheetText>
+      {MORE_MINUTES.map((minutes) => (
+        <Button
+          key={minutes}
+          label={`${minutes} more minutes`}
+          variant="ghost"
+          busy={more.isPending && more.variables.minutes === minutes}
+          disabled={more.isPending}
+          onPress={() => more.mutate({ orderId: order.id, minutes })}
+        />
+      ))}
+      <ErrorLine error={more.error} />
     </Sheet>
   );
 }
@@ -144,139 +283,195 @@ function CantMakeSheet({
   );
   const driver = order.delivery?.courierFirstName;
   return (
-    <Sheet onClose={onClose}>
-      <ScrollView contentContainerStyle={{ gap: 14, padding: 20 }}>
-        <SheetTitle>{`Can’t make order #${order.number}?`}</SheetTitle>
-        <SheetText>
-          {`The order is cancelled. ${order.customerFirstName} is refunded in full and told why.${
-            driver && cancellationPayCents > 0
-              ? ` ${driver} already accepted the delivery, so they are paid ${formatCents(cancellationPayCents)}, which comes off your next payout.`
-              : ""
-          }`}
-        </SheetText>
-        {(
-          Object.entries(KITCHEN_CANCEL_REASONS) as [
-            KitchenCancelReason,
-            { label: string },
-          ][]
-        ).map(([key, { label }]) => (
-          <OptionRow
-            key={key}
-            label={label}
-            selected={reason === key}
-            onPress={() => setReason(key)}
+    <Sheet
+      onClose={onClose}
+      footer={
+        <>
+          <ErrorLine error={cancel.error} />
+          <Button
+            label={reason ? "Cancel and refund" : "Choose a reason"}
+            busy={cancel.isPending}
+            disabled={!reason}
+            onPress={() => {
+              if (reason) cancel.mutate({ orderId: order.id, reason });
+            }}
           />
-        ))}
-        {cancel.error ? (
-          <SheetError>{errorText(cancel.error)}</SheetError>
-        ) : null}
-        <Button
-          label="Cancel and refund"
-          busy={cancel.isPending}
-          disabled={!reason}
-          onPress={() => {
-            if (reason) cancel.mutate({ orderId: order.id, reason });
-          }}
+          <Button
+            label="Keep the order"
+            variant="ghost"
+            disabled={cancel.isPending}
+            onPress={onClose}
+          />
+        </>
+      }
+    >
+      <SheetTitle>{`Can’t make order #${order.number}?`}</SheetTitle>
+      <SheetText>
+        {`The order is cancelled. ${order.customerFirstName} is refunded in full and told why.${
+          driver && cancellationPayCents > 0
+            ? ` ${driver} already accepted the delivery, so they are paid ${formatCents(cancellationPayCents)}, which comes off your next payout.`
+            : ""
+        }`}
+      </SheetText>
+      {(
+        Object.entries(KITCHEN_CANCEL_REASONS) as [
+          KitchenCancelReason,
+          { label: string },
+        ][]
+      ).map(([key, { label }]) => (
+        <OptionRow
+          key={key}
+          label={label}
+          selected={reason === key}
+          onPress={() => setReason(key)}
         />
-        <Button
-          label="Keep the order"
-          variant="quiet"
-          className="h-11"
-          disabled={cancel.isPending}
-          onPress={onClose}
-        />
-      </ScrollView>
+      ))}
     </Sheet>
   );
 }
 
+/** Wide enough to show new, preparing and ready orders side by side. */
+const WIDE = 760;
+
+type MarkReady = ReturnType<typeof useMarkReady>;
+
+/**
+ * One order, to be read from a step away with wet hands: the number, then the
+ * dishes, large, with every choice on its own line.
+ */
 function Ticket({
   order,
   cookAfterMatch,
   cancellationPayCents,
+  markReady,
+  onRefused,
 }: {
   order: BoardOrder;
   cookAfterMatch: boolean;
   cancellationPayCents: number;
+  markReady: MarkReady;
+  onRefused: (why: string) => void;
 }) {
-  const [sheet, setSheet] = useState<"time" | "cancel" | null>(null);
+  const [sheet, setSheet] = useState<"time" | "cancel" | "reject" | null>(null);
+  const close = () => setSheet(null);
   const accept = useMutation(
-    trpc.kitchen.accept.mutationOptions(mutationDefaults),
+    trpc.kitchen.accept.mutationOptions({
+      onSuccess: refreshKitchen,
+      onError: (e) => {
+        const why = refusal(e);
+        if (why) onRefused(why);
+        void refreshKitchen();
+      },
+    }),
   );
-  const reject = useMutation(
-    trpc.kitchen.reject.mutationOptions(mutationDefaults),
-  );
-  const ready = useMutation(
-    trpc.kitchen.markReady.mutationOptions(mutationDefaults),
-  );
-  const [minutes, setMinutes] = useState(20);
+  const [minutes, setMinutes] = useState<(typeof READY_IN)[number][0]>(20);
+  const now = useNow(15_000);
+  const { width } = useWindowDimensions();
   const courier = order.delivery?.courierFirstName;
   const arrived = !!order.delivery?.arrivedAt;
+  const cooking = order.status === "accepted";
+  // The kitchen waits, so nothing on the ticket may say otherwise.
+  const holdOff = cooking && cookAfterMatch && !courier;
+  const late =
+    !!order.estimatedReadyAt && now > order.estimatedReadyAt.getTime();
+  const marking = markReady.isWaiting(order.id);
 
   return (
-    <Card className="gap-3">
-      <View className="flex-row items-start justify-between gap-3">
-        <View className="flex-1">
-          <Text className="text-foreground text-xl font-bold">
+    <Card className="gap-4">
+      <View className="flex-row flex-wrap items-start justify-between gap-2">
+        <View>
+          <Text
+            accessibilityRole="header"
+            className="text-foreground text-2xl font-bold"
+          >
             #{order.number} · {order.customerFirstName}
           </Text>
-          <Muted>
-            Placed {minutesSince(order.placedAt)} ·{" "}
-            {formatCents(order.subtotalCents)}
+          <Muted className="text-base">
+            Placed {minutesSince(order.placedAt, now)}
           </Muted>
         </View>
-        {order.status === "accepted" && order.estimatedReadyAt ? (
-          <Chip tone="amber">{`Due ${timeOf(order.estimatedReadyAt)}`}</Chip>
+        {cooking && !holdOff && order.estimatedReadyAt ? (
+          <View
+            style={{
+              borderRadius: 10,
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+              backgroundColor: late ? colors.danger : colors.warn,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 17,
+                fontWeight: "700",
+                color: late ? "#FFFFFF" : colors.warnInk,
+              }}
+            >
+              {`${late ? "Late, due" : "Due"} ${timeOf(order.estimatedReadyAt)}`}
+            </Text>
+          </View>
         ) : null}
       </View>
 
-      <View className="gap-1.5">
-        {order.items.map((i) => (
-          <View key={i.id}>
-            <Body>
-              <Text className="font-bold">{i.quantity} × </Text>
-              {i.name}
-            </Body>
-            {i.options.length > 0 ? (
-              <Muted>{i.options.join(", ")}</Muted>
-            ) : null}
-            {i.note ? <Muted>Note: {i.note}</Muted> : null}
-          </View>
-        ))}
-      </View>
       {order.note ? (
-        <View className="bg-warn rounded-xl p-3">
-          <Text className="text-warn-foreground text-base">{order.note}</Text>
+        <View accessible className="bg-warn gap-0.5 rounded-xl p-3">
+          <Text className="text-warn-foreground text-sm font-bold">
+            Customer note
+          </Text>
+          <Text className="text-warn-foreground text-lg font-semibold">
+            {order.note}
+          </Text>
         </View>
       ) : null}
 
+      <View className="gap-3">
+        {order.items.map((i) => (
+          <View key={i.id} accessible className="gap-0.5">
+            <Text
+              style={{ fontSize: 20, fontWeight: "700", color: colors.ink }}
+            >
+              {`${i.quantity} × ${i.name}`}
+            </Text>
+            {i.options.map((o, n) => (
+              <Text
+                key={n}
+                style={{ fontSize: 18, paddingLeft: 12, color: colors.ink }}
+              >
+                {`• ${o}`}
+              </Text>
+            ))}
+            {i.note ? (
+              <Text
+                style={{
+                  fontSize: 18,
+                  fontWeight: "600",
+                  paddingLeft: 12,
+                  color: colors.warnInk,
+                }}
+              >
+                {`Note: ${i.note}`}
+              </Text>
+            ) : null}
+          </View>
+        ))}
+      </View>
+
       {order.status === "placed" ? (
         <>
-          <View className="gap-1.5">
-            <Muted className="font-semibold">Ready in</Muted>
-            <View className="flex-row gap-2">
-              {READY_IN.map((m) => (
-                <Pressable
-                  key={m}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Ready in ${m} minutes`}
-                  accessibilityState={{ selected: minutes === m }}
-                  onPress={() => setMinutes(m)}
-                  className={
-                    minutes === m
-                      ? "border-primary bg-accent h-11 flex-1 items-center justify-center rounded-xl border"
-                      : "border-border h-11 flex-1 items-center justify-center rounded-xl border"
-                  }
-                >
-                  <Text className="text-foreground text-sm font-semibold">
-                    {m} min
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
+          <View className="gap-2">
+            <Muted className="text-base font-semibold">Ready in</Muted>
+            <Choices
+              label="Ready in"
+              // Three columns leave too little room for one line.
+              wrap={width >= WIDE}
+              options={READY_IN}
+              value={minutes}
+              onChange={setMinutes}
+            />
           </View>
+          <ErrorLine error={accept.error} />
           <Button
-            label="Accept order"
+            label={`Accept · ready in ${minutes} min`}
+            size="large"
             busy={accept.isPending}
             onPress={() =>
               accept.mutate({ orderId: order.id, readyInMinutes: minutes })
@@ -285,77 +480,96 @@ function Ticket({
           <Button
             label="Can’t take this order"
             variant="quiet"
-            className="h-11"
-            busy={reject.isPending}
-            onPress={() =>
-              Alert.alert(
-                "Turn this order down?",
-                "The customer is refunded in full and sees your reason.",
-                [
-                  ...REJECT_REASONS.map((reason) => ({
-                    text: reason,
-                    onPress: () => reject.mutate({ orderId: order.id, reason }),
-                  })),
-                  { text: "Keep the order", style: "cancel" as const },
-                ],
-              )
-            }
+            size="small"
+            disabled={accept.isPending}
+            onPress={() => setSheet("reject")}
           />
         </>
-      ) : order.status === "accepted" ? (
-        <>
-          {arrived ? (
-            <Chip tone="green">{`${courier ?? "The driver"} is here`}</Chip>
-          ) : cookAfterMatch && !courier ? (
-            <Notice>
-              Hold off cooking. We’ll tell you here as soon as a driver accepts.
-            </Notice>
-          ) : (
-            <Muted>
-              {courier
-                ? `${courier} is on the way to collect it.`
-                : "Start cooking. A driver is sent to arrive as it’s ready."}
-            </Muted>
-          )}
-          <Button
-            label="Mark ready for pickup"
-            busy={ready.isPending}
-            onPress={() => ready.mutate({ orderId: order.id })}
-          />
-          <Button
-            label="Need more time"
-            variant="ghost"
-            className="h-12"
-            onPress={() => setSheet("time")}
-          />
-        </>
+      ) : cooking ? (
+        marking ? (
+          <View className="bg-accent gap-3 rounded-xl p-3">
+            <Text
+              accessibilityRole="alert"
+              className="text-accent-foreground text-lg font-bold"
+            >
+              ✓ Marked ready
+            </Text>
+            {markReady.isSent(order.id) ? null : (
+              <Button
+                label="Undo"
+                accessibilityLabel={`Undo, order ${order.number} is not ready yet`}
+                variant="ghost"
+                onPress={() => markReady.undo(order.id)}
+              />
+            )}
+          </View>
+        ) : (
+          <>
+            {holdOff ? (
+              <Notice>
+                Hold off cooking. We tell you here as soon as a driver accepts.
+              </Notice>
+            ) : (
+              <Text className="text-foreground text-lg font-semibold">
+                {arrived
+                  ? `${courier ?? "The driver"} is here`
+                  : cookAfterMatch
+                    ? `Start cooking now. ${courier} is coming to collect it.`
+                    : courier
+                      ? `${courier} is on the way to collect it.`
+                      : "Start cooking. A driver comes when it’s nearly ready."}
+              </Text>
+            )}
+            <ErrorLine error={markReady.errorFor(order.id)} />
+            {holdOff ? (
+              <Button label="Waiting for a driver" size="large" disabled />
+            ) : (
+              <>
+                <Button
+                  label="Mark ready"
+                  accessibilityLabel={`Mark order ${order.number} ready`}
+                  size="large"
+                  onPress={() => markReady.start(order.id)}
+                />
+                <Button
+                  label="Need more time"
+                  variant="ghost"
+                  onPress={() => setSheet("time")}
+                />
+              </>
+            )}
+          </>
+        )
       ) : (
-        <Chip tone={order.status === "picked_up" ? "gray" : "green"}>
+        <Text className="text-foreground text-lg font-semibold">
           {order.status === "picked_up"
-            ? `Collected by ${courier ?? "the driver"}`
+            ? `✓ Collected by ${courier ?? "the driver"}`
             : arrived
-              ? `${courier ?? "The driver"} is here`
+              ? `${courier ?? "The driver"} is here. Hand over order #${order.number}.`
               : courier
-                ? `${courier} is on the way`
-                : "Finding a driver"}
-        </Chip>
+                ? `Ready. ${courier} is on the way.`
+                : "Ready. We’re finding a driver."}
+        </Text>
       )}
-      {order.status === "accepted" || order.status === "ready" ? (
+      {(cooking && !marking) || order.status === "ready" ? (
         <Button
           label="Can’t make this order"
           variant="quiet"
-          className="h-11"
+          size="small"
           onPress={() => setSheet("cancel")}
         />
       ) : null}
       {sheet === "time" ? (
-        <MoreTimeSheet order={order} onClose={() => setSheet(null)} />
+        <MoreTimeSheet order={order} onClose={close} />
+      ) : null}
+      {sheet === "reject" ? (
+        <RejectSheet order={order} onClose={close} onRefused={onRefused} />
       ) : null}
       {sheet === "cancel" ? (
         <CantMakeSheet
           order={order}
           cancellationPayCents={cancellationPayCents}
-          onClose={() => setSheet(null)}
+          onClose={close}
         />
       ) : null}
     </Card>
@@ -365,28 +579,50 @@ function Ticket({
 function Orders({
   board,
   ringing,
+  markReady,
   onSeen,
+  onRefused,
 }: {
   board: Board;
   ringing: boolean;
+  markReady: MarkReady;
   onSeen: () => void;
+  onRefused: (why: string) => void;
 }) {
+  const [pausing, setPausing] = useState(false);
   const setOpen = useMutation(
-    trpc.kitchen.setOpen.mutationOptions(mutationDefaults),
+    trpc.kitchen.setOpen.mutationOptions({
+      onSuccess: async () => {
+        await refreshKitchen();
+        setPausing(false);
+      },
+      onError: () => void refreshKitchen(),
+    }),
   );
+  const { width } = useWindowDimensions();
+  const wide = width >= WIDE;
   const { restaurant, orders } = board;
   const groups = [
-    ["New", orders.filter((o) => o.status === "placed")],
-    ["Preparing", orders.filter((o) => o.status === "accepted")],
+    ["New", "Nothing new", orders.filter((o) => o.status === "placed")],
     [
-      "Ready or collected",
+      "Preparing",
+      "Nothing to cook",
+      orders.filter((o) => o.status === "accepted"),
+    ],
+    [
+      "Ready",
+      "Nothing waiting",
       orders.filter((o) => o.status === "ready" || o.status === "picked_up"),
     ],
   ] as const;
 
   return (
     // Touching the orders at all means someone is there and has seen them.
-    <ScrollView contentContainerStyle={scrollContent} onTouchStart={onSeen}>
+    <ScrollView
+      contentContainerStyle={scrollContent}
+      onTouchStart={onSeen}
+      refreshControl={<Refresh onRefresh={refreshKitchen} />}
+    >
       {ringing ? (
         <Button
           label="I’ve seen it, stop ringing"
@@ -395,60 +631,93 @@ function Orders({
         />
       ) : null}
       {restaurant.paused ? null : (
-        <Card className="flex-row items-center justify-between">
-          <View className="flex-1 gap-0.5">
-            <Text className="text-foreground text-lg font-bold">
-              {!restaurant.isOpen
-                ? "Paused"
-                : restaurant.outsideHours
-                  ? "Closed for now"
-                  : "Taking orders"}
-            </Text>
-            <Muted>
-              {!restaurant.isOpen
-                ? "Customers see you as closed."
-                : restaurant.outsideHours
-                  ? `You are outside your opening hours, so customers see you as closed.${restaurant.opensNext ? ` You start taking orders again ${restaurant.opensNext}.` : ""} Change your hours under More.`
-                  : "Customers can order from you now."}
-            </Muted>
+        <Card className="gap-2">
+          <View className="flex-row items-center justify-between gap-3">
+            <View className="flex-1 gap-0.5">
+              <CardTitle>
+                {!restaurant.isOpen
+                  ? "Paused"
+                  : restaurant.outsideHours
+                    ? "Closed for now"
+                    : "Taking orders"}
+              </CardTitle>
+              <Muted className="text-base">
+                {!restaurant.isOpen
+                  ? "Customers see you as closed. Switch on to take orders."
+                  : restaurant.outsideHours
+                    ? `You are outside your opening hours.${restaurant.opensNext ? ` You start taking orders again ${restaurant.opensNext}.` : ""} Change your hours under More.`
+                    : "Customers can order from you now."}
+              </Muted>
+            </View>
+            <Toggle
+              label="Taking orders"
+              value={restaurant.isOpen}
+              disabled={setOpen.isPending}
+              onChange={(isOpen) => {
+                setOpen.reset();
+                // Stopping turns customers away, so it asks. Starting doesn't.
+                if (isOpen)
+                  setOpen.mutate({ restaurantId: restaurant.id, isOpen });
+                else setPausing(true);
+              }}
+            />
           </View>
-          <Switch
-            accessibilityLabel="Taking orders"
-            value={restaurant.isOpen}
-            disabled={setOpen.isPending}
-            onValueChange={(isOpen) =>
-              setOpen.mutate({ restaurantId: restaurant.id, isOpen })
-            }
-            trackColor={{ true: colors.green, false: colors.line }}
-          />
+          {pausing ? null : <ErrorLine error={setOpen.error} />}
         </Card>
       )}
+      {pausing ? (
+        <ConfirmSheet
+          title="Stop taking orders?"
+          confirm="Stop taking orders"
+          cancel="Keep taking orders"
+          busy={setOpen.isPending}
+          error={setOpen.error}
+          onConfirm={() =>
+            setOpen.mutate({ restaurantId: restaurant.id, isOpen: false })
+          }
+          onClose={() => setPausing(false)}
+        >
+          Customers see you as closed until you switch it back on. Please finish
+          the orders you already have.
+        </ConfirmSheet>
+      ) : null}
 
       {orders.length === 0 ? (
         <Card className="items-center border-dashed py-8">
           <Body className="font-semibold">No orders right now</Body>
-          <Muted className="mt-1 text-center">
-            New orders appear here on their own.
+          <Muted className="mt-1 text-center text-base">
+            Keep the app open. New orders appear here on their own.
           </Muted>
         </Card>
       ) : (
-        groups.map(([label, list]) =>
-          list.length > 0 ? (
-            <View key={label} className="gap-3">
-              <Text className="text-foreground text-xl font-bold">
-                {label} ({list.length})
-              </Text>
-              {list.map((o) => (
-                <Ticket
-                  key={o.id}
-                  order={o}
-                  cookAfterMatch={restaurant.cookAfterMatch}
-                  cancellationPayCents={restaurant.cancellationPayCents}
-                />
-              ))}
-            </View>
-          ) : null,
-        )
+        <View
+          style={{
+            flexDirection: wide ? "row" : "column",
+            alignItems: wide ? "flex-start" : "stretch",
+            gap: 16,
+          }}
+        >
+          {groups.map(([label, none, list]) =>
+            wide || list.length > 0 ? (
+              <View key={label} style={{ flex: wide ? 1 : undefined, gap: 12 }}>
+                <Heading>{`${label} (${list.length})`}</Heading>
+                {list.length === 0 ? (
+                  <Muted className="text-base">{none}</Muted>
+                ) : null}
+                {list.map((o) => (
+                  <Ticket
+                    key={o.id}
+                    order={o}
+                    cookAfterMatch={restaurant.cookAfterMatch}
+                    cancellationPayCents={restaurant.cancellationPayCents}
+                    markReady={markReady}
+                    onRefused={onRefused}
+                  />
+                ))}
+              </View>
+            ) : null,
+          )}
+        </View>
       )}
     </ScrollView>
   );
@@ -466,21 +735,21 @@ const PERIODS = [
 function Sales({ restaurantId }: { restaurantId: string }) {
   const q = useQuery(trpc.kitchen.sales.queryOptions({ restaurantId }));
   const [period, setPeriod] = useState<Period>("week");
-  if (q.isLoading) return <Spinner />;
   const s = q.data;
-  if (!s) {
-    return (
-      <View className="flex-1 items-center justify-center gap-3 px-6">
-        <Body className="text-center">We couldn’t load your sales.</Body>
-        <Button label="Try again" onPress={() => void q.refetch()} />
-      </View>
-    );
-  }
+  if (!s) return <LoadState query={q} what="your sales" />;
   const t = s[period];
   const peak = Math.max(1, ...s.days.map((d) => d.cents));
   return (
-    <ScrollView contentContainerStyle={scrollContent}>
-      <Choices options={PERIODS} value={period} onChange={setPeriod} />
+    <ScrollView
+      contentContainerStyle={scrollContent}
+      refreshControl={<Refresh onRefresh={() => q.refetch()} />}
+    >
+      <Choices
+        label="Show"
+        options={PERIODS}
+        value={period}
+        onChange={setPeriod}
+      />
       <View className="bg-accent rounded-2xl p-4">
         <Muted>Food sales</Muted>
         <Text className="text-foreground text-3xl font-bold">
@@ -494,9 +763,7 @@ function Sales({ restaurantId }: { restaurantId: string }) {
 
       {t.refundCents > 0 || t.cancelledCents > 0 ? (
         <Card className="gap-1.5">
-          <Text className="text-foreground text-lg font-bold">
-            What you keep
-          </Text>
+          <CardTitle>What you keep</CardTitle>
           <Row label="Food sales" value={formatCents(t.cents)} />
           {t.refundCents > 0 ? (
             <Row
@@ -515,9 +782,14 @@ function Sales({ restaurantId }: { restaurantId: string }) {
       ) : null}
 
       <Card className="gap-3">
-        <Muted className="font-semibold uppercase">Last 14 days</Muted>
+        <CardTitle>Last 14 days</CardTitle>
         <View
-          accessibilityLabel="Sales for each of the last 14 days"
+          accessible
+          accessibilityRole="image"
+          accessibilityLabel={`Sales for each of the last 14 days. ${s.days
+            .filter((d) => d.cents > 0)
+            .map((d) => `${dayOf(d.day)}, ${formatCents(d.cents)}`)
+            .join(". ")}`}
           style={{
             flexDirection: "row",
             alignItems: "flex-end",
@@ -544,9 +816,7 @@ function Sales({ restaurantId }: { restaurantId: string }) {
       </Card>
 
       <Card className="gap-2">
-        <Text className="text-foreground text-lg font-bold">
-          What customers think of the food
-        </Text>
+        <CardTitle>What customers think of the food</CardTitle>
         <Body className="font-semibold">{ratingText(s.rating)}</Body>
         <Muted>From your last 100 delivered orders.</Muted>
         {s.ratingNotes.map((n) => (
@@ -560,7 +830,7 @@ function Sales({ restaurantId }: { restaurantId: string }) {
         ))}
       </Card>
 
-      <Text className="text-foreground mt-2 text-xl font-bold">Top dishes</Text>
+      <Heading>Top dishes</Heading>
       {s.topDishes.length === 0 ? (
         <Card className="items-center border-dashed py-8">
           <Muted className="text-center text-base">
@@ -579,9 +849,7 @@ function Sales({ restaurantId }: { restaurantId: string }) {
         </Card>
       )}
 
-      <Text className="text-foreground mt-2 text-xl font-bold">
-        Past orders
-      </Text>
+      <Heading>Past orders</Heading>
       {s.orders.length === 0 ? (
         <Card className="items-center border-dashed py-8">
           <Muted className="text-center text-base">
@@ -663,8 +931,6 @@ const WEEKDAYS = [
   "Friday",
   "Saturday",
 ];
-const TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;
-
 function RestaurantPage({ profile }: { profile: Profile }) {
   const [form, setForm] = useState({
     name: profile.name,
@@ -678,26 +944,24 @@ function RestaurantPage({ profile }: { profile: Profile }) {
     state: profile.address.state,
     postalCode: profile.address.postalCode,
   });
+  const save = useMutation(
+    trpc.kitchen.updateProfile.mutationOptions({ onSuccess: refreshKitchen }),
+  );
   const find = useAddressCheck();
   const set = (key: keyof typeof form) => (text: string) => {
     find.clear();
+    save.reset();
     setForm((f) => ({ ...f, [key]: text }));
   };
   const [hours, setHours] = useState<([string, string] | null)[]>(
-    profile.hours ?? WEEKDAYS.map(() => ["11:00", "21:00"]),
+    // Kept as typed, and turned into times only to check and save them.
+    (profile.hours ?? WEEKDAYS.map(() => ["11:00", "21:00"] as const)).map(
+      (h) => (h ? [sayTime(h[0]), sayTime(h[1])] : null),
+    ),
   );
-  const save = useMutation(
-    trpc.kitchen.updateProfile.mutationOptions({
-      onSuccess: () => {
-        void refreshKitchen();
-        Alert.alert("Saved", "Customers see the changes straight away.");
-      },
-      onError: (e) => Alert.alert("That didn’t save", errorText(e)),
-    }),
-  );
-  const badHours = hours.some(
-    (h) => h && (!TIME.test(h[0]) || !TIME.test(h[1])),
-  );
+  const cuisine = useRef<TextInput>(null);
+  const times = hours.map((h) => h && [readTime(h[0]), readTime(h[1])]);
+  const badHours = times.some((h) => h && (!h[0] || !h[1]));
   const prep = Number(form.prepMinutes);
   const ok =
     form.name.trim().length >= 2 &&
@@ -707,7 +971,15 @@ function RestaurantPage({ profile }: { profile: Profile }) {
     form.postalCode.trim().length >= 5 &&
     prep >= 5 &&
     prep <= 120 &&
+    !phoneProblem(form.phone) &&
     !badHours;
+  const missing = badHours
+    ? "Fix the opening times"
+    : phoneProblem(form.phone)
+      ? "Enter a full phone number"
+      : prep >= 5 && prep <= 120
+        ? "Fill in the name and address"
+        : "Set 5 to 120 minutes to prepare";
   const send = (to: TypedAddress, spot?: Spot) =>
     save.mutate({
       restaurantId: profile.id,
@@ -724,7 +996,7 @@ function RestaurantPage({ profile }: { profile: Profile }) {
         postalCode: to.postalCode,
         ...spot,
       },
-      hours,
+      hours: times.map((h) => (h?.[0] && h[1] ? [h[0], h[1]] : null)),
     });
   // Only a changed address, or one never placed exactly, is looked up.
   const placed =
@@ -735,11 +1007,17 @@ function RestaurantPage({ profile }: { profile: Profile }) {
   return (
     <>
       <Card className="gap-3">
-        <Text className="text-foreground text-lg font-bold">
-          Your restaurant page
-        </Text>
-        <Field label="Name" value={form.name} onChangeText={set("name")} />
+        <CardTitle>Your restaurant page</CardTitle>
         <Field
+          label="Name"
+          value={form.name}
+          onChangeText={set("name")}
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => cuisine.current?.focus()}
+        />
+        <Field
+          ref={cuisine}
           label="Kind of food"
           value={form.cuisine}
           onChangeText={set("cuisine")}
@@ -756,95 +1034,92 @@ function RestaurantPage({ profile }: { profile: Profile }) {
           value={form.phone}
           onChangeText={set("phone")}
           keyboardType="phone-pad"
+          error={phoneProblem(form.phone)}
         />
         <Field
           label="Usual minutes to prepare an order"
           value={form.prepMinutes}
           onChangeText={set("prepMinutes")}
           keyboardType="number-pad"
+          error={
+            prep >= 5 && prep <= 120 ? null : "Enter a number from 5 to 120"
+          }
         />
       </Card>
       <Card className="gap-3">
-        <Text className="text-foreground text-lg font-bold">Address</Text>
+        <CardTitle>Address</CardTitle>
         {profile.address.approximate ? (
           <Muted>
             Approximate location: we only know your ZIP code area on the map.
             Save this page to find the exact spot.
           </Muted>
         ) : null}
-        <Field
-          label="Street address"
-          value={form.line1}
-          onChangeText={set("line1")}
+        <AddressFields
+          value={form}
+          onChange={(key) => set(key)}
+          unitLabel="Suite or floor"
+          autofill={false}
         />
-        <Field
-          label="Suite or floor"
-          value={form.line2}
-          onChangeText={set("line2")}
-        />
-        <View className="flex-row gap-2">
-          <Field
-            label="City"
-            flex={3}
-            value={form.city}
-            onChangeText={set("city")}
-          />
-          <Field
-            label="State"
-            flex={1.4}
-            value={form.state}
-            onChangeText={set("state")}
-            autoCapitalize="characters"
-          />
-          <Field
-            label="ZIP"
-            flex={2}
-            value={form.postalCode}
-            onChangeText={set("postalCode")}
-            keyboardType="numbers-and-punctuation"
-          />
-        </View>
       </Card>
       <Card className="gap-3">
         <View className="gap-0.5">
-          <Text className="text-foreground text-lg font-bold">
-            Opening hours
-          </Text>
-          <Muted>
-            Use 24-hour times, such as 11:00 and 21:30. Outside these hours
-            customers see you as closed.
+          <CardTitle>Opening hours</CardTitle>
+          <Muted className="text-base">
+            Type times such as 11am or 9:30 pm. Outside these hours customers
+            see you as closed.
           </Muted>
         </View>
         {WEEKDAYS.map((day, i) => {
           const h = hours[i] ?? null;
-          const setDay = (next: [string, string] | null) =>
+          const setDay = (next: [string, string] | null) => {
+            save.reset();
             setHours((all) => all.map((x, j) => (j === i ? next : x)));
+          };
           return (
             <View key={day} className="gap-2">
               <View className="flex-row items-center justify-between">
                 <Body className="font-semibold">{day}</Body>
-                <Switch
-                  accessibilityLabel={`Open on ${day}`}
+                <Toggle
+                  label={`Open on ${day}`}
                   value={!!h}
-                  onValueChange={(on) => setDay(on ? ["11:00", "21:00"] : null)}
-                  trackColor={{ true: colors.green, false: colors.line }}
+                  onChange={(on) => setDay(on ? ["11 am", "9 pm"] : null)}
                 />
               </View>
               {h ? (
                 <View className="flex-row gap-2">
                   <Field
                     label="Opens"
+                    accessibilityHint={day}
                     flex={1}
                     value={h[0]}
                     onChangeText={(t) => setDay([t, h[1]])}
+                    onEndEditing={() => {
+                      const time = readTime(h[0]);
+                      const t = time ? sayTime(time) : h[0];
+                      setDay([t, h[1]]);
+                    }}
                     keyboardType="numbers-and-punctuation"
+                    autoCapitalize="none"
+                    error={
+                      readTime(h[0]) ? null : "Type a time, such as 5:30 pm"
+                    }
                   />
                   <Field
                     label="Closes"
+                    accessibilityHint={day}
                     flex={1}
                     value={h[1]}
                     onChangeText={(t) => setDay([h[0], t])}
+                    onEndEditing={() => {
+                      const time = readTime(h[1]);
+                      const t = time ? sayTime(time) : h[1];
+                      setDay([h[0], t]);
+                    }}
                     keyboardType="numbers-and-punctuation"
+                    autoCapitalize="none"
+                    error={
+                      readTime(h[1]) ? null : "Type a time, such as 5:30 pm"
+                    }
                   />
                 </View>
               ) : (
@@ -868,15 +1143,23 @@ function RestaurantPage({ profile }: { profile: Profile }) {
           }}
         />
       ) : (
-        <Button
-          label={badHours ? "Fix the opening times" : "Save restaurant page"}
-          busy={find.busy || save.isPending}
-          disabled={!ok}
-          onPress={() => {
-            if (placed) send(form);
-            else void find.check(form, (spot) => send(form, spot));
-          }}
-        />
+        <>
+          <ErrorLine error={save.error} />
+          {save.isSuccess ? (
+            <Muted accessibilityLiveRegion="polite" className="text-base">
+              ✓ Saved. Customers see the changes straight away.
+            </Muted>
+          ) : null}
+          <Button
+            label={ok ? "Save restaurant page" : missing}
+            busy={find.busy || save.isPending}
+            disabled={!ok}
+            onPress={() => {
+              if (placed) send(form);
+              else void find.check(form, (spot) => send(form, spot));
+            }}
+          />
+        </>
       )}
     </>
   );
@@ -890,18 +1173,23 @@ function StaffCard({ profile }: { profile: Profile }) {
         setEmail("");
         void refreshKitchen();
       },
-      onError: (e) => Alert.alert("That didn’t work", errorText(e)),
     }),
   );
+  const [removing, setRemoving] = useState<Profile["staff"][number] | null>(
+    null,
+  );
   const remove = useMutation(
-    trpc.kitchen.removeStaff.mutationOptions(mutationDefaults),
+    trpc.kitchen.removeStaff.mutationOptions({
+      onSuccess: async () => {
+        await refreshKitchen();
+        setRemoving(null);
+      },
+    }),
   );
   return (
     <Card className="gap-3">
       <View className="gap-0.5">
-        <Text className="text-foreground text-lg font-bold">
-          Who can sign in
-        </Text>
+        <CardTitle>Who can sign in</CardTitle>
         <Muted>
           Everyone here can take orders and change the menu. Only an owner can
           remove people.
@@ -922,22 +1210,13 @@ function StaffCard({ profile }: { profile: Profile }) {
           {!s.canRemove ? null : (
             <Button
               label="Remove"
+              accessibilityLabel={`Remove ${s.name || s.email}`}
               variant="quiet"
-              className="h-11 px-2"
-              onPress={() =>
-                Alert.alert(`Remove ${s.name || s.email}?`, undefined, [
-                  { text: "Keep", style: "cancel" },
-                  {
-                    text: "Remove",
-                    style: "destructive",
-                    onPress: () =>
-                      remove.mutate({
-                        restaurantId: profile.id,
-                        userId: s.userId,
-                      }),
-                  },
-                ])
-              }
+              size="small"
+              onPress={() => {
+                remove.reset();
+                setRemoving(s);
+              }}
             />
           )}
         </View>
@@ -956,6 +1235,30 @@ function StaffCard({ profile }: { profile: Profile }) {
         autoCapitalize="none"
         autoCorrect={false}
       />
+      <ErrorLine error={invite.error} />
+      {invite.isSuccess && !email ? (
+        <Muted accessibilityLiveRegion="polite" className="text-base">
+          ✓ Added. Tell them to sign in with that email address.
+        </Muted>
+      ) : null}
+      {removing ? (
+        <ConfirmSheet
+          title={`Remove ${removing.name || removing.email}?`}
+          confirm="Remove"
+          cancel="Keep"
+          busy={remove.isPending}
+          error={remove.error}
+          onConfirm={() =>
+            remove.mutate({
+              restaurantId: profile.id,
+              userId: removing.userId,
+            })
+          }
+          onClose={() => setRemoving(null)}
+        >
+          They can no longer see orders or change the menu here.
+        </ConfirmSheet>
+      ) : null}
       <Button
         label="Send invite"
         variant="ghost"
@@ -974,52 +1277,37 @@ type MoreSection = "page" | "account";
 function More({ restaurantId, me }: { restaurantId: string; me: Me }) {
   const profile = useQuery(trpc.kitchen.profile.queryOptions({ restaurantId }));
   const [section, setSection] = useState<MoreSection>("page");
-  if (profile.isLoading) return <Spinner />;
   const p = profile.data;
-  if (!p) {
-    return (
-      <View className="flex-1 items-center justify-center gap-3 px-6">
-        <Body className="text-center">We couldn’t load your restaurant.</Body>
-        <Button label="Try again" onPress={() => void profile.refetch()} />
-      </View>
-    );
-  }
+  if (!p) return <LoadState query={profile} what="your restaurant" />;
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      style={{ flex: 1 }}
-    >
-      <ScrollView
-        contentContainerStyle={scrollContent}
-        keyboardShouldPersistTaps="handled"
-      >
-        <SoundCard owner="kitchen" />
-        <Choices<MoreSection>
-          options={[
-            ["page", "Restaurant page"],
-            ["account", "Account"],
-          ]}
-          value={section}
-          onChange={setSection}
-        />
-        {section === "page" ? (
-          <RestaurantPage profile={p} />
-        ) : (
-          <>
-            <ProfileCard me={me} />
-            <StaffCard profile={p} />
-            <Card className="gap-2">
-              <Text className="text-foreground text-lg font-bold">Payouts</Text>
-              <Muted className="text-base">
-                Test payments are on, so no money moves yet. Adding a bank
-                account for payouts arrives with real payments.
-              </Muted>
-            </Card>
-            <AccountEnd />
-          </>
-        )}
-      </ScrollView>
-    </KeyboardAvoidingView>
+    <FormScroll>
+      <SoundCard owner="kitchen" />
+      <Choices<MoreSection>
+        label="Show"
+        options={[
+          ["page", "Restaurant page"],
+          ["account", "Account"],
+        ]}
+        value={section}
+        onChange={setSection}
+      />
+      {section === "page" ? (
+        <RestaurantPage profile={p} />
+      ) : (
+        <>
+          <ProfileCard me={me} />
+          <StaffCard profile={p} />
+          <Card className="gap-2">
+            <CardTitle>Payouts</CardTitle>
+            <Muted className="text-base">
+              Test payments are on, so no money moves yet. Adding a bank account
+              for payouts arrives with real payments.
+            </Muted>
+          </Card>
+          <AccountEnd />
+        </>
+      )}
+    </FormScroll>
   );
 }
 
@@ -1071,6 +1359,10 @@ export function KitchenApp({
     setUnseen([]);
     stopSound("order");
   };
+  /** Why something they pressed could not be done, when its order is gone. */
+  const [notice, setNotice] = useState<string | null>(null);
+  const markReady = useMarkReady(setNotice);
+  useBack(tab === "orders" ? null : () => setTab("orders"));
   const openTab = (next: KitchenTab) => {
     if (next === "orders") seen();
     setTab(next);
@@ -1092,6 +1384,10 @@ export function KitchenApp({
                   : "Orders"
         }
       />
+      <ConnectionBanner query={board} />
+      {notice ? (
+        <TopNotice onClose={() => setNotice(null)}>{notice}</TopNotice>
+      ) : null}
       {tab !== "orders" && waiting > 0 ? (
         <View className="px-5 pb-4">
           <Button
@@ -1115,23 +1411,15 @@ export function KitchenApp({
         ) : tab === "more" ? (
           <More restaurantId={restaurantId} me={me} />
         ) : board.data ? (
-          <Orders board={board.data} ringing={ringing} onSeen={seen} />
+          <Orders
+            board={board.data}
+            ringing={ringing}
+            markReady={markReady}
+            onSeen={seen}
+            onRefused={setNotice}
+          />
         ) : (
-          <View className="flex-1 items-center justify-center gap-3 px-6">
-            {board.error ? (
-              <>
-                <Body className="text-center">
-                  We couldn’t load your orders. Check your connection.
-                </Body>
-                <Button
-                  label="Try again"
-                  onPress={() => void board.refetch()}
-                />
-              </>
-            ) : (
-              <ActivityIndicator color={colors.green} />
-            )}
-          </View>
+          <LoadState query={board} what="your orders" />
         )}
       </View>
       <Tabs

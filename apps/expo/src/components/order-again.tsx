@@ -1,13 +1,13 @@
 import { useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { Text } from "react-native";
 import { useMutation } from "@tanstack/react-query";
 
-import { errorText, sameLines } from "@opendash/validators";
+import { sameLines } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, trpc } from "~/utils/api";
 import { useCart } from "~/utils/cart";
-import { Button, colors, Sheet, SheetText, SheetTitle } from "./ui";
+import { Button, colors, ErrorLine, Sheet, SheetText, SheetTitle } from "./ui";
 
 type Again = RouterOutputs["order"]["again"];
 
@@ -63,50 +63,18 @@ export function OrderAgain({
     <>
       <Button
         label="Order again"
-        accessibilityLabel={`Order number ${orderNumber} again`}
+        accessibilityLabel={`Order again, the same as order ${orderNumber}`}
         variant="ghost"
-        className="h-12"
+        size="small"
         busy={look.isPending}
         onPress={() => look.mutate()}
       />
-      {look.error ? (
-        <Sheet onClose={() => look.reset()}>
-          <View style={{ gap: 14, padding: 20 }}>
-            <SheetTitle>We couldn’t do that</SheetTitle>
-            <SheetText>{errorText(look.error)}</SheetText>
-            <Button label="OK" onPress={() => look.reset()} />
-          </View>
-        </Sheet>
-      ) : null}
+      <ErrorLine error={look.error} />
       {asking ? (
-        <Sheet onClose={() => setAsking(null)}>
-          <ScrollView contentContainerStyle={{ gap: 14, padding: 20 }}>
-            <SheetTitle>
-              {empty
-                ? "Nothing from this order is available"
-                : `Order again from ${asking.restaurant.name}`}
-            </SheetTitle>
-            {asking.closedMessage ? (
-              <Text
-                style={{ fontSize: 16, fontWeight: "600", color: colors.ink }}
-              >
-                {`${asking.closedMessage}${empty ? "" : " You can fill your cart now and order then. It empties if you close the app."}`}
-              </Text>
-            ) : null}
-            {asking.notes.length > 0 && !empty ? (
-              <SheetText>Not quite the same as last time:</SheetText>
-            ) : null}
-            {asking.notes.map((n) => (
-              <Text key={n} style={{ fontSize: 16, color: colors.ink }}>
-                {`• ${n}`}
-              </Text>
-            ))}
-            {lost && !empty ? (
-              <SheetText>
-                {`Your cart has items from ${lost.restaurantName}. They are removed if you continue.`}
-              </SheetText>
-            ) : null}
-            {empty ? (
+        <Sheet
+          onClose={() => setAsking(null)}
+          footer={
+            empty ? (
               <Button label="OK" onPress={() => setAsking(null)} />
             ) : (
               <>
@@ -116,13 +84,38 @@ export function OrderAgain({
                 />
                 <Button
                   label={lost ? "Keep my current cart" : "Not now"}
-                  variant="quiet"
-                  className="h-12"
+                  variant="ghost"
                   onPress={() => setAsking(null)}
                 />
               </>
-            )}
-          </ScrollView>
+            )
+          }
+        >
+          <SheetTitle>
+            {empty
+              ? "Nothing from this order is available"
+              : `Order again from ${asking.restaurant.name}`}
+          </SheetTitle>
+          {asking.closedMessage ? (
+            <Text
+              style={{ fontSize: 16, fontWeight: "600", color: colors.ink }}
+            >
+              {`${asking.closedMessage}${empty ? "" : " You can fill your cart now and order then. It empties if you close the app."}`}
+            </Text>
+          ) : null}
+          {asking.notes.length > 0 && !empty ? (
+            <SheetText>Not quite the same as last time:</SheetText>
+          ) : null}
+          {asking.notes.map((n) => (
+            <Text key={n} style={{ fontSize: 16, color: colors.ink }}>
+              {`• ${n}`}
+            </Text>
+          ))}
+          {lost && !empty ? (
+            <SheetText>
+              {`Your cart has items from ${lost.restaurantName}. They are removed if you continue.`}
+            </SheetText>
+          ) : null}
         </Sheet>
       ) : null}
     </>

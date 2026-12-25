@@ -1,11 +1,10 @@
 import { useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { View } from "react-native";
 import { useMutation } from "@tanstack/react-query";
 
 import type { ProblemKind } from "@opendash/validators";
 import {
   asksForItems,
-  errorText,
   formatCents,
   PROBLEM_KIND_LABEL,
   PROBLEM_SENT_TEXT,
@@ -17,15 +16,16 @@ import {
   Body,
   Button,
   Card,
+  CardTitle,
   Chip,
-  colors,
+  ErrorLine,
   Field,
   Muted,
   OptionRow,
   Sheet,
-  SheetError,
   SheetText,
   SheetTitle,
+  Stepper,
 } from "./ui";
 
 type Order = RouterOutputs["order"]["byId"];
@@ -67,9 +67,7 @@ export function ProblemReports({ problems }: { problems: Problem[] }) {
   return problems.map((p) => (
     <Card key={p.id} className="gap-2">
       <View className="flex-row items-start justify-between gap-3">
-        <Text className="text-foreground flex-1 text-lg font-bold">
-          Your report
-        </Text>
+        <CardTitle>Your report</CardTitle>
         <ProblemChip problem={p} />
       </View>
       <Body>
@@ -93,42 +91,6 @@ export function ProblemReports({ problems }: { problems: Problem[] }) {
       )}
     </Card>
   ));
-}
-
-function Step({
-  label,
-  text,
-  disabled,
-  onPress,
-}: {
-  label: string;
-  text: string;
-  disabled: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={{
-        width: 44,
-        height: 44,
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: colors.line,
-        alignItems: "center",
-        justifyContent: "center",
-        opacity: disabled ? 0.4 : 1,
-      }}
-    >
-      <Text style={{ fontSize: 20, fontWeight: "600", color: colors.ink }}>
-        {text}
-      </Text>
-    </Pressable>
-  );
 }
 
 /** The form a customer fills in when something was wrong with their order. */
@@ -162,105 +124,98 @@ export function ReportProblem({
     setPicked((p) => ({ ...p, [id]: quantity }));
 
   return (
-    <Sheet onClose={onClose}>
-      <ScrollView
-        contentContainerStyle={{ gap: 14, padding: 20 }}
-        keyboardShouldPersistTaps="handled"
-      >
-        <SheetTitle>Report a problem</SheetTitle>
-        <SheetText>What went wrong?</SheetText>
-        <View style={{ gap: 8 }}>
-          {KINDS.map(([key, label]) => (
-            <OptionRow
-              key={key}
-              label={label}
-              selected={kind === key}
-              onPress={() => setKind(key)}
-            />
-          ))}
-        </View>
-
-        {needsItems ? (
-          <View style={{ gap: 8 }}>
-            <SheetText>
-              {kind === "missing_items"
-                ? "Which items were missing?"
-                : "Which items were wrong or poor quality?"}
-            </SheetText>
-            {order.items.map((i) => {
-              const quantity = picked[i.id] ?? 0;
-              return (
-                <View key={i.id} style={{ gap: 8 }}>
-                  <OptionRow
-                    role="checkbox"
-                    label={i.name}
-                    hint={i.options.join(", ") || undefined}
-                    selected={quantity > 0}
-                    onPress={() =>
-                      setCount(i.id, quantity > 0 ? 0 : i.quantity)
-                    }
-                  />
-                  {i.quantity > 1 && quantity > 0 ? (
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 12,
-                        paddingLeft: 16,
-                      }}
-                    >
-                      <Step
-                        label={`One fewer ${i.name}`}
-                        text="−"
-                        disabled={quantity <= 1}
-                        onPress={() => setCount(i.id, quantity - 1)}
-                      />
-                      <Text style={{ fontSize: 16, color: colors.ink }}>
-                        {quantity} of {i.quantity}
-                      </Text>
-                      <Step
-                        label={`One more ${i.name}`}
-                        text="+"
-                        disabled={quantity >= i.quantity}
-                        onPress={() => setCount(i.id, quantity + 1)}
-                      />
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })}
-          </View>
-        ) : null}
-
-        {kind ? (
-          <Field
+    <Sheet
+      onClose={onClose}
+      footer={
+        <>
+          <ErrorLine error={send.error} />
+          <Button
             label={
-              kind === "other"
-                ? "Tell us what was wrong"
-                : "Anything else we should know? (optional)"
+              !kind
+                ? "Choose what went wrong"
+                : needsItems && items.length === 0
+                  ? "Choose the items"
+                  : !ready
+                    ? "Tell us what was wrong"
+                    : "Send report"
             }
-            value={note}
-            onChangeText={setNote}
-            maxLength={500}
-            multiline
+            busy={send.isPending}
+            disabled={!ready}
+            onPress={() => {
+              if (!kind) return;
+              send.mutate({
+                orderId: order.id,
+                kind,
+                items: needsItems ? items : [],
+                note: note.trim() || undefined,
+              });
+            }}
           />
-        ) : null}
-        {send.error ? <SheetError>{errorText(send.error)}</SheetError> : null}
-        <Button
-          label="Send report"
-          busy={send.isPending}
-          disabled={!ready}
-          onPress={() => {
-            if (!kind) return;
-            send.mutate({
-              orderId: order.id,
-              kind,
-              items: needsItems ? items : [],
-              note: note.trim() || undefined,
-            });
-          }}
+        </>
+      }
+    >
+      <SheetTitle>Report a problem</SheetTitle>
+      <SheetText>What went wrong?</SheetText>
+      <View style={{ gap: 8 }}>
+        {KINDS.map(([key, label]) => (
+          <OptionRow
+            key={key}
+            label={label}
+            selected={kind === key}
+            onPress={() => setKind(key)}
+          />
+        ))}
+      </View>
+
+      {needsItems ? (
+        <View style={{ gap: 8 }}>
+          <SheetText>
+            {kind === "missing_items"
+              ? "Which items were missing?"
+              : "Which items were wrong or poor quality?"}
+          </SheetText>
+          {order.items.map((i) => {
+            const quantity = picked[i.id] ?? 0;
+            return (
+              <View key={i.id} style={{ gap: 8 }}>
+                <OptionRow
+                  role="checkbox"
+                  label={i.name}
+                  hint={i.options.join(", ") || undefined}
+                  selected={quantity > 0}
+                  onPress={() => setCount(i.id, quantity > 0 ? 0 : i.quantity)}
+                />
+                {i.quantity > 1 && quantity > 0 ? (
+                  <View style={{ paddingLeft: 16 }}>
+                    <Stepper
+                      one={i.name}
+                      value={quantity}
+                      text={`${quantity} of ${i.quantity}`}
+                      min={1}
+                      max={i.quantity}
+                      onChange={(n) => setCount(i.id, n)}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {kind ? (
+        <Field
+          label={
+            kind === "other"
+              ? "Tell us what was wrong"
+              : "Anything else we should know? (optional)"
+          }
+          value={note}
+          onChangeText={setNote}
+          maxLength={500}
+          multiline
         />
-      </ScrollView>
+      ) : null}
     </Sheet>
   );
 }

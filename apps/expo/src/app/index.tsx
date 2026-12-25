@@ -1,15 +1,25 @@
-import { useEffect } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { useEffect, useState } from "react";
+import { ActivityIndicator, ScrollView, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 
 import type { Account } from "~/utils/accounts";
 import type { RouterOutputs } from "~/utils/api";
+import { SIGN_OUT_TEXT } from "~/components/account";
 import { CourierApp } from "~/components/courier";
 import { CustomerApp } from "~/components/customer";
 import { Header } from "~/components/header";
 import { KitchenApp } from "~/components/kitchen";
 import { ChooseExperience, SignIn } from "~/components/sign-in";
-import { Body, Button, colors, Muted, Screen, Title } from "~/components/ui";
+import {
+  Body,
+  Button,
+  colors,
+  ConfirmSheet,
+  LoadState,
+  Muted,
+  Screen,
+  scrollContent,
+} from "~/components/ui";
 import { accounts, useAccounts } from "~/utils/accounts";
 import { signOut, trpc } from "~/utils/api";
 
@@ -26,6 +36,8 @@ function Loading() {
 /** Shown when an account's email isn't allowed into the experience it chose. */
 function NotInvited({ account, me }: { account: Account; me: Me }) {
   const check = useQuery(trpc.me.get.queryOptions());
+  const [asking, setAsking] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   return (
     <Screen>
       <Header
@@ -36,7 +48,7 @@ function NotInvited({ account, me }: { account: Account; me: Me }) {
             : "No restaurant on this email yet"
         }
       />
-      <View className="flex-1 gap-4 px-5">
+      <ScrollView contentContainerStyle={scrollContent}>
         <Body>
           {account.kind === "courier"
             ? "Drivers are invited by whoever runs OpenDash in your city. Ask them to invite this email address, then check again."
@@ -48,12 +60,30 @@ function NotInvited({ account, me }: { account: Account; me: Me }) {
         </Muted>
         <Button
           label="Check again"
-          variant="ghost"
           busy={check.isFetching}
           onPress={() => void check.refetch()}
         />
-        <Button label="Remove this account" variant="quiet" onPress={signOut} />
-      </View>
+        <Button
+          label="Sign out"
+          variant="quiet"
+          onPress={() => setAsking(true)}
+        />
+      </ScrollView>
+      {asking ? (
+        <ConfirmSheet
+          title="Sign out of this account?"
+          confirm="Sign out"
+          cancel="Stay signed in"
+          busy={leaving}
+          onConfirm={() => {
+            setLeaving(true);
+            signOut();
+          }}
+          onClose={() => setAsking(false)}
+        >
+          {SIGN_OUT_TEXT}
+        </ConfirmSheet>
+      ) : null}
     </Screen>
   );
 }
@@ -80,17 +110,11 @@ function Experience({ account }: { account: Account }) {
     if (title) accounts.setTitle(account.slot, title);
   }, [account.slot, title]);
 
-  if (me.isLoading || stale) return <Loading />;
+  if ((me.isLoading && me.errorUpdateCount === 0) || stale) return <Loading />;
   if (!data) {
     return (
-      <Screen
-        style={{ justifyContent: "center", gap: 16, paddingHorizontal: 24 }}
-      >
-        <Title>We couldn’t reach the server</Title>
-        <Muted className="text-base">
-          Check your connection, then try again.
-        </Muted>
-        <Button label="Try again" onPress={() => void me.refetch()} />
+      <Screen>
+        <LoadState query={me} what="your account" />
       </Screen>
     );
   }

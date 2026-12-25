@@ -34,6 +34,7 @@ import {
 } from "@opendash/validators";
 
 import { orderAgain } from "../lib/again";
+import { arrivalWindow } from "../lib/arrival";
 import { dishState } from "../lib/dishes";
 import { doorWait } from "../lib/door";
 import { PriceChangedError } from "../lib/errors";
@@ -72,6 +73,19 @@ function noAnswerNotice(o: {
   if (o.status !== "placed" || !o.placedAt) return false;
   const since = Math.max(o.placedAt.getTime(), o.keepWaitingAt?.getTime() ?? 0);
   return Date.now() - since >= o.coop.restaurantNoticeSeconds * 1000;
+}
+
+/** The kitchen has accepted but only starts cooking once a driver accepts. */
+function waitingToCook(o: {
+  status: string;
+  delivery: { courierId: string | null } | null;
+  coop: { cookAfterMatch: boolean };
+}) {
+  return (
+    o.coop.cookAfterMatch &&
+    o.status === "accepted" &&
+    o.delivery?.courierId == null
+  );
 }
 
 /** Whether it is still soon enough after delivery to report a problem. */
@@ -494,6 +508,8 @@ export const orderRouter = {
         o.delivery?.status === "picked_up" && !!o.delivery.doorWaitStartedAt,
       leftAtDoor: o.delivery?.leftAtDoor ?? false,
       noDriverNotice: noDriverNotice(o),
+      /** Accepted, but not being cooked until a driver accepts too. */
+      waitingToCook: waitingToCook(o),
       /** Messages from the driver the customer hasn't opened yet. */
       unreadIds: unread.filter((m) => m.orderId === o.id).map((m) => m.id),
     }));
@@ -586,6 +602,31 @@ export const orderRouter = {
         status: o.status,
         placedAt: o.placedAt,
         estimatedReadyAt: o.estimatedReadyAt,
+        /**
+         * When the food should reach the customer, or null when that can't be
+         * said honestly yet.
+         */
+        arrival: o.delivery?.doorWaitStartedAt
+          ? null
+          : arrivalWindow(
+              {
+                status: o.status,
+                estimatedReadyAt: o.estimatedReadyAt,
+                tripMinutes: o.tripMinutes,
+                pickedUpAt: o.delivery?.pickedUpAt ?? null,
+                hasDriver: o.delivery?.courierId != null,
+                arrivedAt: o.delivery?.arrivedAt ?? null,
+                waitingToCook: waitingToCook(o),
+                driver: driverSpot(profile),
+                pickup: point(
+                  o.delivery?.pickupLat ?? null,
+                  o.delivery?.pickupLng ?? null,
+                ),
+              },
+              o.coop,
+            ),
+        /** Accepted, but not being cooked until a driver accepts too. */
+        waitingToCook: waitingToCook(o),
         /** Extra minutes the kitchen asked for, while it is still cooking. */
         delayMinutes: o.status === "accepted" ? o.delayMinutes : null,
         note: o.note,

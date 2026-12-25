@@ -1,6 +1,6 @@
-import { useState } from "react";
+import type { TextInput as TextInputType } from "react-native";
+import { useRef, useState } from "react";
 import {
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -33,6 +33,7 @@ import { useLookup } from "~/utils/address";
 import { announce, buzz, useNewIds } from "~/utils/alerts";
 import { queryClient, trpc } from "~/utils/api";
 import { useCart } from "~/utils/cart";
+import { sayTime } from "~/utils/hours";
 import { AccountEnd, ProfileCard } from "./account";
 import { AddressQuestion, useAddressCheck } from "./address-check";
 import { ChatScreen } from "./chat";
@@ -42,23 +43,40 @@ import { OrderAgain } from "./order-again";
 import { RateOrder } from "./rate-order";
 import { ProblemReports, ReportProblem } from "./report-problem";
 import {
+  AddressFields,
   Body,
   Button,
   Card,
+  CardTitle,
   Chip,
   Choices,
   colors,
+  ConfirmSheet,
+  ConnectionBanner,
   dayOf,
+  Disclosure,
   Dot,
+  ErrorLine,
   Field,
+  FormScroll,
+  Heading,
+  LoadState,
   Muted,
   Notice,
+  OptionRow,
+  phoneProblem,
+  Refresh,
   Row,
   Screen,
   scrollContent,
   Sheet,
-  Spinner,
+  SheetText,
+  SheetTitle,
+  Stepper,
+  Tile,
   timeOf,
+  timeRange,
+  useBack,
   useNow,
 } from "./ui";
 
@@ -77,23 +95,68 @@ type View_ =
 
 // ------------------------------------------------------------------- Home
 
+/**
+ * One restaurant in the list. The words keep their full color when it can't
+ * deliver now: a chip says so instead.
+ */
+function RestaurantCard({
+  r,
+  onPress,
+}: {
+  r: RouterOutputs["restaurant"]["list"][number];
+  onPress: () => void;
+}) {
+  const state = r.tooFarFrom
+    ? "Too far"
+    : r.isOpen
+      ? null
+      : r.unavailable
+        ? "Unavailable"
+        : "Closed";
+  const facts = r.tooFarFrom
+    ? [`Doesn’t deliver to ${r.tooFarFrom}`]
+    : [
+        `About ${r.prepMinutes + 15} min`,
+        `Delivery from ${formatCents(r.deliveryFromCents)}`,
+      ];
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={[r.name, r.cuisine, state, ...facts, r.description]
+        .filter(Boolean)
+        .join(". ")}
+      onPress={onPress}
+      className="active:opacity-70"
+    >
+      <Card className="gap-3">
+        <View className="flex-row items-center gap-3">
+          <Tile name={r.name} kind={r.cuisine} side={64} />
+          <View className="flex-1 gap-1">
+            <Text className="text-foreground text-xl font-bold">{r.name}</Text>
+            {r.cuisine ? (
+              <Muted className="text-base">{r.cuisine}</Muted>
+            ) : null}
+            {state ? (
+              <Chip tone={state === "Closed" ? "gray" : "amber"}>{state}</Chip>
+            ) : null}
+          </View>
+        </View>
+        {r.description ? <Body>{r.description}</Body> : null}
+        <View className="border-border border-t pt-3">
+          <Body className="font-semibold">{facts.join(" · ")}</Body>
+        </View>
+      </Card>
+    </Pressable>
+  );
+}
+
 /** Search and filters over the restaurant list. */
 function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
   const list = useQuery(trpc.restaurant.list.queryOptions());
   const [search, setSearch] = useState("");
   const [openOnly, setOpenOnly] = useState(false);
   const [cuisine, setCuisine] = useState<string | null>(null);
-  if (list.isLoading) return <Spinner />;
-  if (!list.data) {
-    return (
-      <View className="flex-1 items-center justify-center gap-3 px-6">
-        <Body className="text-center">
-          We couldn’t load restaurants. Check your connection.
-        </Body>
-        <Button label="Try again" onPress={() => void list.refetch()} />
-      </View>
-    );
-  }
+  if (!list.data) return <LoadState query={list} what="restaurants" />;
   const cuisines = [
     ...new Set(list.data.map((r) => r.cuisine).filter((c) => !!c)),
   ] as string[];
@@ -113,6 +176,8 @@ function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
     <ScrollView
       contentContainerStyle={scrollContent}
       keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+      refreshControl={<Refresh onRefresh={() => list.refetch()} />}
     >
       <TextInput
         accessibilityLabel="Search restaurants and dishes"
@@ -124,9 +189,12 @@ function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
         clearButtonMode="while-editing"
         returnKeyType="search"
         style={{
-          height: 48,
-          borderRadius: 12,
-          backgroundColor: colors.soft,
+          minHeight: 50,
+          paddingVertical: 10,
+          borderRadius: 14,
+          borderWidth: 1,
+          borderColor: colors.edge,
+          backgroundColor: "#FFFFFF",
           paddingHorizontal: 14,
           fontSize: 16,
           color: colors.ink,
@@ -157,20 +225,21 @@ function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
             accessibilityState={{ selected: on }}
             onPress={press}
             style={{
-              height: 40,
-              paddingHorizontal: 14,
-              borderRadius: 20,
+              minHeight: 44,
+              paddingHorizontal: 16,
+              paddingVertical: 8,
+              borderRadius: 22,
               alignItems: "center",
               justifyContent: "center",
               borderWidth: 1,
-              borderColor: on ? colors.green : colors.line,
+              borderColor: on ? colors.green : colors.edge,
               backgroundColor: on ? colors.tint : "#FFFFFF",
             }}
           >
             <Text
-              style={{ fontSize: 14, fontWeight: "600", color: colors.ink }}
+              style={{ fontSize: 15, fontWeight: "600", color: colors.ink }}
             >
-              {label}
+              {on ? `✓ ${label}` : label}
             </Text>
           </Pressable>
         ))}
@@ -179,7 +248,9 @@ function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
       {shown.length === 0 ? (
         <View className="items-center gap-3 py-8">
           <Body className="text-center font-semibold">
-            Nothing matches that
+            {filtering
+              ? "No restaurant matches that"
+              : "No restaurants here yet. Check back soon."}
           </Body>
           {filtering ? (
             <Button
@@ -195,43 +266,7 @@ function RestaurantList({ onOpen }: { onOpen: (slug: string) => void }) {
         </View>
       ) : null}
       {shown.map((r) => (
-        <Pressable
-          key={r.id}
-          accessibilityRole="button"
-          accessibilityLabel={
-            r.tooFarFrom
-              ? `${r.name}. Too far, doesn’t deliver to ${r.tooFarFrom}`
-              : r.name
-          }
-          onPress={() => onOpen(r.slug)}
-          className="active:opacity-70"
-        >
-          <Card
-            className={r.isOpen && !r.tooFarFrom ? "gap-2" : "gap-2 opacity-60"}
-          >
-            <View className="flex-row items-start justify-between gap-3">
-              <View className="flex-1 gap-0.5">
-                <Text className="text-foreground text-lg font-bold">
-                  {r.name}
-                </Text>
-                <Muted>{r.cuisine}</Muted>
-              </View>
-              {r.tooFarFrom ? (
-                <Chip tone="amber">Too far</Chip>
-              ) : r.isOpen ? null : r.unavailable ? (
-                <Chip tone="amber">Temporarily unavailable</Chip>
-              ) : (
-                <Chip>Closed</Chip>
-              )}
-            </View>
-            {r.description ? <Body>{r.description}</Body> : null}
-            <Muted>
-              {r.tooFarFrom
-                ? `Doesn’t deliver to ${r.tooFarFrom}`
-                : `About ${r.prepMinutes + 15} min · Delivery from ${formatCents(r.deliveryFromCents)}`}
-            </Muted>
-          </Card>
-        </Pressable>
+        <RestaurantCard key={r.id} r={r} onPress={() => onOpen(r.slug)} />
       ))}
       <Muted className="text-center">
         Your driver keeps their whole pay and tip. OpenDash adds only the card
@@ -260,14 +295,14 @@ function OptionPicker({
     (sum, id) => sum + (all.find((o) => o.id === id)?.extraCents ?? 0),
     0,
   );
-  const complete = item.optionGroups.every(
-    (g) => (picked[g.id]?.length ?? 0) >= g.minChoices,
-  );
-
   function toggle(group: MenuItem["optionGroups"][number], id: string) {
     setPicked((prev) => {
       const now = prev[group.id] ?? [];
-      if (group.maxChoices === 1) return { ...prev, [group.id]: [id] };
+      // An optional single choice can be taken back by pressing it again.
+      if (group.maxChoices === 1) {
+        const off = group.minChoices === 0 && now.includes(id);
+        return { ...prev, [group.id]: off ? [] : [id] };
+      }
       if (now.includes(id)) {
         return { ...prev, [group.id]: now.filter((x) => x !== id) };
       }
@@ -276,117 +311,84 @@ function OptionPicker({
     });
   }
 
+  const waitingFor = item.optionGroups.find(
+    (g) => (picked[g.id]?.length ?? 0) < g.minChoices,
+  );
+
   return (
-    <Sheet onClose={onClose}>
-      <ScrollView
-        contentContainerStyle={{ gap: 20, padding: 20, paddingBottom: 12 }}
-      >
-        <View className="gap-1">
-          <Text className="text-foreground text-2xl font-bold">
-            {item.name}
-          </Text>
-          {item.description ? <Muted>{item.description}</Muted> : null}
-        </View>
-        {item.optionGroups.map((g) => (
-          <View key={g.id} className="gap-2">
-            <View className="flex-row items-center justify-between">
-              <Text className="text-foreground text-base font-bold">
+    <Sheet
+      onClose={onClose}
+      footer={
+        <Button
+          label={
+            waitingFor
+              ? `Choose: ${waitingFor.name}`
+              : `Add to cart · ${formatCents(item.priceCents + extra)}`
+          }
+          disabled={!!waitingFor}
+          onPress={() => onAdd(chosen)}
+        />
+      }
+    >
+      <SheetTitle>{item.name}</SheetTitle>
+      {item.description ? <SheetText>{item.description}</SheetText> : null}
+      {item.optionGroups.map((g) => {
+        const now = picked[g.id] ?? [];
+        const rule =
+          g.minChoices > 0
+            ? g.minChoices === g.maxChoices
+              ? `Choose ${g.minChoices}`
+              : `Choose ${g.minChoices} to ${g.maxChoices}`
+            : `Optional, up to ${g.maxChoices}`;
+        return (
+          <View key={g.id} style={{ gap: 8, marginTop: 6 }}>
+            <View accessible accessibilityRole="header" style={{ gap: 2 }}>
+              <Text
+                style={{ fontSize: 18, fontWeight: "700", color: colors.ink }}
+              >
                 {g.name}
               </Text>
-              <Muted>
-                {g.minChoices > 0
-                  ? g.maxChoices === 1
-                    ? "Choose 1"
-                    : `Choose ${g.minChoices} to ${g.maxChoices}`
-                  : `Optional, up to ${g.maxChoices}`}
-              </Muted>
+              <SheetText>{rule}</SheetText>
             </View>
             {g.options.map((o) => {
-              const on = (picked[g.id] ?? []).includes(o.id);
-              const out = !o.isAvailable;
+              const on = now.includes(o.id);
+              const full =
+                g.maxChoices > 1 && !on && now.length >= g.maxChoices;
               return (
-                <Pressable
+                <OptionRow
                   key={o.id}
-                  accessibilityRole={g.maxChoices === 1 ? "radio" : "checkbox"}
-                  accessibilityLabel={`${g.name}: ${o.name}${out ? ", sold out" : ""}`}
-                  accessibilityState={{ checked: on, disabled: out }}
-                  disabled={out}
-                  onPress={() => toggle(g, o.id)}
-                  className={
-                    on
-                      ? "border-primary bg-accent flex-row items-center justify-between rounded-xl border px-4 py-3"
-                      : out
-                        ? "border-border bg-muted flex-row items-center justify-between rounded-xl border px-4 py-3"
-                        : "border-border flex-row items-center justify-between rounded-xl border px-4 py-3"
-                  }
-                >
-                  <Text
-                    className={
-                      on
-                        ? "text-accent-foreground text-base font-semibold"
-                        : "text-foreground text-base"
-                    }
-                  >
-                    {o.name}
-                  </Text>
-                  <Muted>
-                    {out
+                  role={g.maxChoices === 1 ? "radio" : "checkbox"}
+                  label={o.name}
+                  extra={
+                    !o.isAvailable
                       ? "Sold out"
                       : o.extraCents === 0
-                        ? ""
-                        : `${o.extraCents > 0 ? "+" : ""}${formatCents(o.extraCents)}`}
-                  </Muted>
-                </Pressable>
+                        ? undefined
+                        : `${o.extraCents > 0 ? "+" : ""}${formatCents(o.extraCents)}`
+                  }
+                  selected={on}
+                  disabled={!o.isAvailable || full}
+                  onPress={() => toggle(g, o.id)}
+                />
               );
             })}
           </View>
-        ))}
-      </ScrollView>
-      <View style={{ paddingHorizontal: 20, paddingTop: 8 }}>
-        <Button
-          label={
-            complete
-              ? `Add to cart · ${formatCents(item.priceCents + extra)}`
-              : "Make your choices"
-          }
-          disabled={!complete}
-          onPress={() => onAdd(chosen)}
-        />
-      </View>
+        );
+      })}
     </Sheet>
   );
 }
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-function clock(time: string) {
-  const [h = 0, m = 0] = time.split(":").map(Number);
-  const hour = h % 12 === 0 ? 12 : h % 12;
-  return `${hour}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "am" : "pm"}`;
-}
-
-function Menu({
-  slug,
-  cartOwner,
-  onCheckout,
-}: {
-  slug: string;
-  cartOwner: string;
-  onCheckout: () => void;
-}) {
+function Menu({ slug, cartOwner }: { slug: string; cartOwner: string }) {
   const q = useQuery(trpc.restaurant.bySlug.queryOptions({ slug }));
-  const { cart, add, clear, count, subtotalCents } = useCart(cartOwner);
+  const { cart, add, clear } = useCart(cartOwner);
+  /** Adds the dish once they agree to empty the cart they have. */
+  const [replacing, setReplacing] = useState<(() => void) | null>(null);
   const [choosing, setChoosing] = useState<MenuItem | null>(null);
   const r = q.data;
-  if (q.isLoading) return <Spinner />;
-  if (!r) {
-    return (
-      <View className="flex-1 items-center justify-center gap-3 px-6">
-        <Body className="text-center">We couldn’t load this menu.</Body>
-        <Button label="Try again" onPress={() => void q.refetch()} />
-      </View>
-    );
-  }
+  if (!r) return <LoadState query={q} what="this menu" />;
 
   function put(item: MenuItem, optionIds: string[]) {
     if (!r) return;
@@ -401,26 +403,13 @@ function Menu({
       optionIds: options.map((o) => o.id),
       optionNames: options.map((o) => o.name),
     };
-    const go = () => add(r, line);
-    if (cart && cart.restaurantId !== r.id) {
-      Alert.alert(
-        "Start a new cart?",
-        `Your cart has food from ${cart.restaurantName}. An order comes from one restaurant at a time.`,
-        [
-          { text: "Keep my cart", style: "cancel" },
-          {
-            text: "Start new cart",
-            style: "destructive",
-            onPress: () => {
-              clear();
-              go();
-            },
-          },
-        ],
-      );
-    } else {
-      go();
-    }
+    const go = () => {
+      add(r, line);
+      buzz("gentle");
+      announce(`${item.name} added to your cart.`);
+    };
+    if (cart && cart.restaurantId !== r.id) setReplacing(() => go);
+    else go();
   }
 
   const inCart = (itemId: string) =>
@@ -429,12 +418,14 @@ function Menu({
           .filter((l) => l.menuItemId === itemId)
           .reduce((sum, l) => sum + l.quantity, 0)
       : 0;
-  const showBar = cart?.restaurantId === r.id && count > 0;
   const today = localWeekday();
 
   return (
     <>
-      <ScrollView contentContainerStyle={scrollContent}>
+      <ScrollView
+        contentContainerStyle={scrollContent}
+        refreshControl={<Refresh onRefresh={() => q.refetch()} />}
+      >
         {r.isOpen ? null : (
           <Notice>
             {`${r.closedMessage ?? ""} You can still look at the menu.`}
@@ -445,7 +436,7 @@ function Menu({
           <Muted>
             {r.line1}, {r.city}
             {r.hours?.[today]
-              ? ` · Open today ${clock(r.hours[today][0])} to ${clock(r.hours[today][1])}`
+              ? ` · Open today ${sayTime(r.hours[today][0])} to ${sayTime(r.hours[today][1])}`
               : r.hours
                 ? ` · Closed on ${WEEKDAYS[today]}`
                 : ""}
@@ -453,53 +444,74 @@ function Menu({
         </View>
         {r.categories.map((c) => (
           <View key={c.id} className="gap-2">
-            <Text className="text-foreground text-xl font-bold">{c.name}</Text>
+            <Heading>{c.name}</Heading>
             <Card className="gap-0 py-1">
               {c.items.map((item, i) => {
                 const n = inCart(item.id);
                 const can = r.isOpen && item.isAvailable;
+                const chooses = item.optionGroups.length > 0;
                 return (
                   <Pressable
                     key={item.id}
                     accessibilityRole="button"
-                    accessibilityLabel={`Add ${item.name}`}
+                    accessibilityLabel={[
+                      item.name,
+                      formatCents(item.priceCents),
+                      item.isAvailable ? null : "Sold out",
+                      n > 0 ? `${n} in your cart` : null,
+                      item.description,
+                    ]
+                      .filter(Boolean)
+                      .join(". ")}
+                    accessibilityHint={
+                      !can
+                        ? undefined
+                        : chooses
+                          ? "Opens its choices"
+                          : "Adds one to your cart"
+                    }
                     accessibilityState={{ disabled: !can }}
                     disabled={!can}
                     onPress={() =>
-                      item.optionGroups.length > 0
-                        ? setChoosing(item)
-                        : put(item, [])
+                      chooses ? setChoosing(item) : put(item, [])
                     }
                     className={
                       (i > 0 ? "border-border border-t " : "") +
-                      "flex-row items-center gap-3 py-3 active:opacity-70" +
-                      (item.isAvailable ? "" : " opacity-50")
+                      "flex-row items-center gap-4 py-4 active:opacity-70"
                     }
                   >
-                    <View className="flex-1 gap-0.5">
-                      <Body className="font-semibold">{item.name}</Body>
+                    <View className="flex-1 gap-1">
+                      <Text className="text-foreground text-lg font-semibold">
+                        {item.name}
+                      </Text>
                       {item.description ? (
-                        <Muted>{item.description}</Muted>
+                        <Muted className="text-base">{item.description}</Muted>
                       ) : null}
-                      <Muted className="text-foreground">
-                        {item.isAvailable
-                          ? formatCents(item.priceCents)
-                          : "Sold out"}
-                      </Muted>
+                      <Body className="font-semibold">
+                        {formatCents(item.priceCents)}
+                        {chooses ? (
+                          <Text className="text-muted-foreground font-normal">
+                            {" · with choices"}
+                          </Text>
+                        ) : null}
+                      </Body>
                     </View>
                     {can ? (
-                      <Dot side={36} tone={n > 0 ? "solid" : "outline"}>
+                      <Dot side={44} tone={n > 0 ? "solid" : "tint"}>
                         <Text
+                          allowFontScaling={false}
                           className={
                             n > 0
-                              ? "text-primary-foreground text-base font-bold"
-                              : "text-primary text-xl font-semibold"
+                              ? "text-primary-foreground text-lg font-bold"
+                              : "text-primary text-2xl font-semibold"
                           }
                         >
                           {n > 0 ? n : "+"}
                         </Text>
                       </Dot>
-                    ) : null}
+                    ) : item.isAvailable ? null : (
+                      <Chip>Sold out</Chip>
+                    )}
                   </Pressable>
                 );
               })}
@@ -507,14 +519,6 @@ function Menu({
           </View>
         ))}
       </ScrollView>
-      {showBar ? (
-        <View className="border-border border-t px-5 pt-3 pb-2">
-          <Button
-            label={`View cart · ${count} ${count === 1 ? "item" : "items"} · ${formatCents(subtotalCents)}`}
-            onPress={onCheckout}
-          />
-        </View>
-      ) : null}
       {choosing ? (
         <OptionPicker
           item={choosing}
@@ -524,12 +528,42 @@ function Menu({
             setChoosing(null);
           }}
         />
+      ) : replacing && cart ? (
+        <ConfirmSheet
+          title="Start a new cart?"
+          confirm="Start a new cart"
+          cancel="Keep my cart"
+          onConfirm={() => {
+            clear();
+            replacing();
+            setReplacing(null);
+          }}
+          onClose={() => setReplacing(null)}
+        >
+          {`Your cart has food from ${cart.restaurantName}. An order comes from one restaurant at a time, so that food is removed.`}
+        </ConfirmSheet>
       ) : null}
     </>
   );
 }
 
 // ------------------------------------------------------------------- Cart
+
+function EmptyCart({ onBrowse }: { onBrowse: () => void }) {
+  return (
+    <View className="flex-1 justify-center gap-4 px-6">
+      <View className="gap-1">
+        <Text className="text-foreground text-center text-lg font-bold">
+          Your cart is empty
+        </Text>
+        <Muted className="text-center text-base">
+          Pick a restaurant and add something you like.
+        </Muted>
+      </View>
+      <Button label="Browse restaurants" onPress={onBrowse} />
+    </View>
+  );
+}
 
 function Cart({
   cartOwner,
@@ -544,12 +578,7 @@ function Cart({
 }) {
   const { cart, setQuantity, setNote, subtotalCents } = useCart(cartOwner);
   if (!cart) {
-    return (
-      <View className="flex-1 items-center justify-center gap-3 px-6">
-        <Body className="font-semibold">Your cart is empty</Body>
-        <Button label="Browse restaurants" onPress={onBrowse} />
-      </View>
-    );
+    return <EmptyCart onBrowse={onBrowse} />;
   }
   return (
     <KeyboardAvoidingView
@@ -568,49 +597,18 @@ function Cart({
                 {l.optionNames.length > 0 ? (
                   <Muted>{l.optionNames.join(", ")}</Muted>
                 ) : null}
-                <Muted>{formatCents(l.unitPriceCents * l.quantity)}</Muted>
+                <Body>{formatCents(l.unitPriceCents * l.quantity)}</Body>
                 {l.quantity >= MAX_QUANTITY ? (
                   <Muted>{MAX_QUANTITY} is the most per order.</Muted>
                 ) : null}
               </View>
-              <View className="border-border flex-row items-center rounded-full border">
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    l.quantity === 1
-                      ? `Remove ${l.name}`
-                      : `One fewer ${l.name}`
-                  }
-                  onPress={() => setQuantity(l.key, l.quantity - 1)}
-                  style={{
-                    width: 44,
-                    height: 44,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Text className="text-primary text-xl font-semibold">−</Text>
-                </Pressable>
-                <Text className="text-foreground w-6 text-center text-base font-semibold">
-                  {l.quantity}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`One more ${l.name}`}
-                  accessibilityState={{ disabled: l.quantity >= MAX_QUANTITY }}
-                  disabled={l.quantity >= MAX_QUANTITY}
-                  onPress={() => setQuantity(l.key, l.quantity + 1)}
-                  style={{
-                    opacity: l.quantity >= MAX_QUANTITY ? 0.35 : 1,
-                    width: 44,
-                    height: 44,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Text className="text-primary text-xl font-semibold">+</Text>
-                </Pressable>
-              </View>
+              <Stepper
+                one={l.name}
+                value={l.quantity}
+                min={0}
+                max={MAX_QUANTITY}
+                onChange={(n) => setQuantity(l.key, n)}
+              />
             </View>
           ))}
           <Button label="Add more food" variant="quiet" onPress={onAddMore} />
@@ -670,6 +668,9 @@ function Checkout({
     setForm((f) => ({ ...f, [key]: text }));
   const [tip, setTip] = useState<Tip>(15);
   const [otherTip, setOtherTip] = useState("");
+  const notesField = useRef<TextInputType>(null);
+  const nameField = useRef<TextInputType>(null);
+  const phoneField = useRef<TextInputType>(null);
   // Null until a typed tip makes sense, so it never quietly becomes $0.
   const typedTip = tip === "other" ? parseTip(otherTip) : null;
   const tipCents =
@@ -758,15 +759,12 @@ function Checkout({
   );
 
   if (!cart) {
-    return (
-      <View className="flex-1 items-center justify-center gap-3 px-6">
-        <Body className="font-semibold">Your cart is empty</Body>
-        <Button label="Browse restaurants" onPress={onBrowse} />
-      </View>
-    );
+    return <EmptyCart onBrowse={onBrowse} />;
   }
 
   const q = quote.data;
+  // Once it has failed, until it works. Trying again keeps the message up.
+  const noTotal = !q && quote.errorUpdateCount > 0;
   const totals =
     q && tipCents != null
       ? computeTotals({
@@ -788,17 +786,19 @@ function Checkout({
         ? "Add a city, state and ZIP"
         : form.name.trim().length < 1
           ? "Add your name"
-          : form.phone.trim().length < 7
+          : !form.phone.trim()
             ? "Add a phone number"
-            : tipCents == null
-              ? "Enter a tip"
-              : undeliverable
-                ? "Can’t deliver to this address"
-                : question
-                  ? "Check the address first"
-                  : lookup.looking
-                    ? "Finding the address…"
-                    : null;
+            : phoneProblem(form.phone)
+              ? "Enter a full phone number"
+              : tipCents == null
+                ? "Enter a tip"
+                : undeliverable
+                  ? "Can’t deliver to this address"
+                  : question
+                    ? "Check the address first"
+                    : lookup.looking
+                      ? "Finding the address…"
+                      : null;
 
   return (
     <KeyboardAvoidingView
@@ -815,12 +815,11 @@ function Checkout({
           </Notice>
         ) : null}
         <Card className="gap-3">
-          <Text className="text-foreground text-lg font-bold">
-            Where should it go?
-          </Text>
+          <CardTitle>Where should it go?</CardTitle>
           {saved.data && saved.data.length > 0 ? (
             <Choices
               wrap
+              label="Saved address"
               options={saved.data.map(
                 (a) => [a.id, a.label ?? a.line1] as const,
               )}
@@ -840,41 +839,16 @@ function Checkout({
               }}
             />
           ) : null}
-          <Field
-            label="Street address"
-            value={form.line1}
-            onChangeText={set("line1")}
-            autoComplete="address-line1"
-            textContentType="streetAddressLine1"
+          <AddressFields
+            value={form}
+            onChange={(key) => set(key)}
+            next={notesField}
           />
           <Field
-            label="Apt or unit"
-            value={form.line2}
-            onChangeText={set("line2")}
-          />
-          <View className="flex-row gap-2">
-            <Field
-              label="City"
-              flex={3}
-              value={form.city}
-              onChangeText={set("city")}
-            />
-            <Field
-              label="State"
-              flex={1.4}
-              value={form.state}
-              onChangeText={set("state")}
-              autoCapitalize="characters"
-            />
-            <Field
-              label="ZIP"
-              flex={2}
-              value={form.postalCode}
-              onChangeText={set("postalCode")}
-              keyboardType="numbers-and-punctuation"
-            />
-          </View>
-          <Field
+            ref={notesField}
+            returnKeyType="next"
+            submitBehavior="submit"
+            onSubmitEditing={() => nameField.current?.focus()}
             label="Note for the driver"
             placeholder="Buzzer, which door, where to leave it"
             value={form.notes}
@@ -898,16 +872,22 @@ function Checkout({
         </Card>
 
         <Card className="gap-3">
-          <Text className="text-foreground text-lg font-bold">
-            Who is it for?
-          </Text>
+          <CardTitle>Who is it for?</CardTitle>
           <Field
+            ref={nameField}
             label="Name"
             value={form.name}
             onChangeText={set("name")}
             autoComplete="name"
+            textContentType="name"
+            returnKeyType="next"
+            submitBehavior="submit"
+            onSubmitEditing={() => phoneField.current?.focus()}
           />
           <Field
+            ref={phoneField}
+            error={phoneProblem(form.phone)}
+            textContentType="telephoneNumber"
             label="Phone (only your driver sees this)"
             value={form.phone}
             onChangeText={set("phone")}
@@ -918,14 +898,13 @@ function Checkout({
 
         <Card className="gap-3">
           <View className="gap-0.5">
-            <Text className="text-foreground text-lg font-bold">
-              Tip your driver
-            </Text>
+            <CardTitle>Tip your driver</CardTitle>
             <Muted>
               The whole tip goes to your driver, who sees it before accepting.
             </Muted>
           </View>
           <Choices<Tip>
+            label="Tip"
             options={[
               ...TIP_PERCENTS.map(
                 (p) =>
@@ -940,33 +919,20 @@ function Checkout({
             onChange={setTip}
           />
           {tip === "other" ? (
-            <View className="gap-1">
-              <Field
-                label="Tip in dollars (0 for no tip)"
-                value={otherTip}
-                onChangeText={setOtherTip}
-                keyboardType="decimal-pad"
-                placeholder="0.00"
-                autoFocus
-              />
-              {typedTip?.error ? (
-                <Text
-                  accessibilityLiveRegion="polite"
-                  className={
-                    otherTip
-                      ? "text-destructive text-sm"
-                      : "text-muted-foreground text-sm"
-                  }
-                >
-                  {typedTip.error}
-                </Text>
-              ) : null}
-            </View>
+            <Field
+              label="Tip in dollars (0 for no tip)"
+              value={otherTip}
+              onChangeText={setOtherTip}
+              keyboardType="decimal-pad"
+              placeholder="0.00"
+              error={otherTip ? typedTip?.error : null}
+              autoFocus
+            />
           ) : null}
         </Card>
 
         <Card className="gap-3">
-          <Text className="text-foreground text-lg font-bold">Payment</Text>
+          <CardTitle>Payment</CardTitle>
           <Notice>
             Test payments are on. No card is charged for this order.
           </Notice>
@@ -994,83 +960,84 @@ function Checkout({
             ) : null}
             <View className="border-border mt-1 border-t pt-2">
               <Row
-                label="Total, at most"
+                label="Most you’ll pay"
                 value={formatCents(totals.totalCents)}
                 strong
               />
             </View>
-            <Muted className="mt-1">
-              This is the most you can pay, and it never goes up. Your card is
-              only charged when the food arrives. Delivery then costs exactly
-              what your driver earned, so about {formatCents(backCents)} of the
-              delivery price should come off. OpenDash keeps nothing: the only
-              fee is what the card company charges.
-            </Muted>
+            <Body>
+              You are charged when the food arrives, never more than this.
+            </Body>
+            <Disclosure label="How this works">
+              <Muted className="text-base">
+                {`Delivery costs exactly what your driver earns, which we know once they arrive. About ${formatCents(backCents)} of the delivery price should come off. OpenDash keeps nothing. The only fee is what the card company charges.`}
+              </Muted>
+            </Disclosure>
           </Card>
-        ) : quote.error && !q ? (
-          <Card className="gap-3">
-            <Body>We couldn’t work out the delivery price.</Body>
-            <Button
-              label="Try again"
-              variant="ghost"
-              onPress={() => void quote.refetch()}
-            />
-          </Card>
-        ) : null}
-
-        {place.error ? (
-          <Text
-            accessibilityRole="alert"
-            className="text-destructive text-base"
-          >
-            {errorText(place.error)}
-            {place.error.data?.priceChanged && totals
-              ? ` It is now ${formatCents(totals.totalCents)} at most. Press the button again if that’s fine.`
-              : ""}
-          </Text>
         ) : null}
       </ScrollView>
-      <View className="border-border border-t px-5 pt-3 pb-2">
-        <Button
-          label={
-            closed
-              ? "Closed right now"
-              : (missing ??
-                (repricing
-                  ? "Updating the price…"
-                  : totals
-                    ? `Place order · ${formatCents(totals.totalCents)}`
-                    : "Place order"))
+      <View className="border-border gap-2 border-t px-5 pt-3 pb-2">
+        <ErrorLine
+          error={
+            place.error
+              ? `${errorText(place.error)}${
+                  place.error.data?.priceChanged && totals
+                    ? ` The most you’ll pay is now ${formatCents(totals.totalCents)}. Press the button again if that’s fine.`
+                    : ""
+                }`
+              : noTotal
+                ? "We couldn’t work out your total. Check your connection."
+                : null
           }
-          busy={place.isPending}
-          disabled={!!missing || !totals || repricing || !!closed}
-          onPress={() => {
-            if (!totals || tipCents == null) return;
-            place.mutate({
-              expectedTotalCents: totals.totalCents,
-              idempotencyKey: checkoutKey(),
-              restaurantId: cart.restaurantId,
-              lines: cart.lines.map((l) => ({
-                menuItemId: l.menuItemId,
-                quantity: l.quantity,
-                optionIds: l.optionIds,
-              })),
-              dropoff: {
-                line1: form.line1,
-                line2: form.line2 || undefined,
-                city: form.city,
-                state: form.state,
-                postalCode: form.postalCode,
-                notes: form.notes || undefined,
-                ...spot,
-              },
-              tipCents,
-              name: form.name,
-              phone: form.phone,
-              note: cart.note.trim() || undefined,
-            });
-          }}
         />
+        {noTotal ? (
+          <Button
+            label="Try again"
+            busy={quote.isFetching}
+            onPress={() => void quote.refetch()}
+          />
+        ) : (
+          <Button
+            label={
+              closed
+                ? "Closed right now"
+                : (missing ??
+                  (repricing
+                    ? "Updating the price…"
+                    : totals
+                      ? `Place order · ${formatCents(totals.totalCents)}`
+                      : "Getting your total…"))
+            }
+            busy={place.isPending}
+            disabled={!!missing || !totals || repricing || !!closed}
+            onPress={() => {
+              if (!totals || tipCents == null) return;
+              place.mutate({
+                expectedTotalCents: totals.totalCents,
+                idempotencyKey: checkoutKey(),
+                restaurantId: cart.restaurantId,
+                lines: cart.lines.map((l) => ({
+                  menuItemId: l.menuItemId,
+                  quantity: l.quantity,
+                  optionIds: l.optionIds,
+                })),
+                dropoff: {
+                  line1: form.line1,
+                  line2: form.line2 || undefined,
+                  city: form.city,
+                  state: form.state,
+                  postalCode: form.postalCode,
+                  notes: form.notes || undefined,
+                  ...spot,
+                },
+                tipCents,
+                name: form.name,
+                phone: form.phone,
+                note: cart.note.trim() || undefined,
+              });
+            }}
+          />
+        )}
       </View>
     </KeyboardAvoidingView>
   );
@@ -1134,14 +1101,15 @@ function DriverMap({
 const STEPS = [
   { status: "placed", label: "Order sent" },
   { status: "accepted", label: "Restaurant is preparing it" },
-  { status: "ready", label: "Ready for pickup" },
-  { status: "picked_up", label: "On its way" },
+  { status: "ready", label: "Food is ready" },
+  { status: "picked_up", label: "On its way to you" },
   { status: "delivered", label: "Delivered" },
 ] as const;
 
 const FINISHED = ["delivered", "failed", "rejected", "cancelled"];
 
-function orderHeadline(o: {
+/** One line that is true right now, and what happens next, if anything does. */
+function orderStory(o: {
   status: string;
   restaurantName: string;
   courierFirstName?: string | null;
@@ -1149,25 +1117,70 @@ function orderHeadline(o: {
   leftAtDoor?: boolean;
   atDoor?: boolean;
   noDriverNotice?: boolean;
-}) {
-  if (o.noDriverNotice) return "Still looking for a driver";
+  waitingToCook?: boolean;
+}): { now: string; next: string | null } {
+  const driver = o.courierFirstName;
+  if (o.noDriverNotice && !FINISHED.includes(o.status)) {
+    return {
+      now: "Still looking for a driver",
+      next: "Keep waiting, or cancel and pay nothing.",
+    };
+  }
   switch (o.status) {
     case "failed":
-      return "We couldn’t deliver this order";
+      return { now: "We couldn’t deliver this order", next: null };
     case "rejected":
-      return `${o.restaurantName} couldn’t take this order`;
+      return {
+        now: `${o.restaurantName} couldn’t take this order`,
+        next: null,
+      };
     case "cancelled":
-      return "This order was cancelled";
+      return { now: "This order was cancelled", next: null };
     case "delivered":
-      return o.leftAtDoor ? "Your food is at the door" : "Delivered. Enjoy!";
+      return {
+        now: o.leftAtDoor ? "Your food is at the door" : "Delivered. Enjoy!",
+        next: null,
+      };
     case "picked_up":
-      return `${o.courierFirstName ?? "Your driver"} is ${o.atDoor ? "at your door" : "on the way"}`;
+      return o.atDoor
+        ? {
+            now: `${driver ?? "Your driver"} is at your door`,
+            next: "Go and meet them, or send a message.",
+          }
+        : {
+            now: `${driver ?? "Your driver"} is on the way`,
+            next: `${driver ?? "Your driver"} hands you the food at your door.`,
+          };
+    case "ready":
+      return {
+        now: "Your food is ready",
+        next: !driver
+          ? "We find a driver to bring it to you."
+          : o.arrived
+            ? `${driver} is at the restaurant to pick it up.`
+            : `${driver} picks it up and brings it to you.`,
+      };
+    case "accepted":
+      return o.waitingToCook
+        ? {
+            now: "Finding you a driver",
+            next: `${o.restaurantName} starts cooking when a driver accepts.`,
+          }
+        : {
+            now: `${o.restaurantName} is preparing your order`,
+            next: driver
+              ? o.arrived
+                ? `${driver} is there, and brings it to you when it’s ready.`
+                : `${driver} picks it up when it’s ready.`
+              : "A driver picks it up when it’s ready.",
+          };
     case "placed":
-      return `Waiting for ${o.restaurantName} to accept`;
+      return {
+        now: `Waiting for ${o.restaurantName} to accept`,
+        next: "They say yes and start on your food.",
+      };
     default:
-      return o.arrived
-        ? `${o.courierFirstName ?? "Your driver"} is at the restaurant`
-        : `${o.restaurantName} is preparing your order`;
+      return { now: "Sending your order", next: null };
   }
 }
 
@@ -1208,11 +1221,11 @@ function DoorWait({
         accessibilityLiveRegion="polite"
         className="gap-1"
       >
-        <Text className="text-foreground text-lg font-bold">
+        <CardTitle>
           {wait.answered
             ? `${driver} is at your door`
             : `${driver} is at your door and can’t reach you`}
-        </Text>
+        </CardTitle>
         <Body>
           {wait.answered
             ? `${driver} has your message. Please go and meet them.`
@@ -1246,30 +1259,23 @@ function OrderDetail({
   const o = q.data;
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: trpc.order.pathKey() });
+  const [cancelling, setCancelling] = useState(false);
   const cancel = useMutation(
     trpc.order.cancel.mutationOptions({
-      onSuccess: refresh,
-      onError: (e) => {
-        Alert.alert("Couldn’t cancel", errorText(e));
-        void refresh();
+      onSuccess: async () => {
+        await refresh();
+        setCancelling(false);
       },
+      onError: () => void refresh(),
     }),
   );
   const keepWaiting = useMutation(
     trpc.order.keepWaiting.mutationOptions({
       onSuccess: refresh,
-      onError: (e) => Alert.alert("That didn’t work", errorText(e)),
     }),
   );
   const [reporting, setReporting] = useState(false);
-  if (q.isLoading) return <Spinner />;
-  if (!o) {
-    return (
-      <View className="flex-1 items-center justify-center px-6">
-        <Body className="text-center">We couldn’t find that order.</Body>
-      </View>
-    );
-  }
+  if (!o) return <LoadState query={q} what="this order" />;
   const failed = o.status === "failed";
   const stopped = failed || o.status === "rejected" || o.status === "cancelled";
   const driver = o.delivery?.courierFirstName ?? "Your driver";
@@ -1283,25 +1289,57 @@ function OrderDetail({
         ?.createdAt,
     );
   const t = o.totals;
-  const confirmCancel = () =>
-    Alert.alert(
-      "Cancel this order?",
-      `Nothing is charged. The ${formatCents(t.holdCents)} held on your card is released.`,
-      [
-        { text: "Keep my order", style: "cancel" },
-        {
-          text: "Cancel order",
-          style: "destructive",
-          onPress: () => cancel.mutate({ id }),
-        },
-      ],
-    );
+  const confirmCancel = () => {
+    cancel.reset();
+    setCancelling(true);
+  };
+  const story = orderStory({
+    status: o.status,
+    restaurantName: o.restaurant.name,
+    courierFirstName: o.delivery?.courierFirstName,
+    arrived: !!o.delivery?.arrivedAt,
+    leftAtDoor: o.delivery?.leftAtDoor,
+    atDoor: !!o.delivery?.doorWait,
+    noDriverNotice: o.noDriverNotice,
+    waitingToCook: o.waitingToCook,
+  });
+  /** Who brings it, said under the step where that gets settled. */
+  const detail = (status: string) => {
+    if (status !== "accepted" || !o.delivery) return "";
+    const { courierFirstName: name, vehicle } = o.delivery;
+    if (!name) return " · We find a driver close to when it’s ready";
+    const by = vehicle
+      ? `, ${vehicle === "foot" ? "on" : "by"} ${vehicle === "foot" ? "foot" : VEHICLE_LABEL[vehicle].toLowerCase()},`
+      : "";
+    return ` · ${name}${by} ${reached >= 3 ? "delivers it" : o.delivery.arrivedAt ? "is at the restaurant" : "will deliver it"}`;
+  };
+  const cooking = o.status === "accepted" && !o.waitingToCook;
+  const next =
+    cooking && o.estimatedReadyAt && !o.delayMinutes
+      ? `Food ready around ${timeOf(o.estimatedReadyAt)}, then ${o.delivery?.courierFirstName ?? "a driver"} brings it to you.`
+      : story.next;
+  // These say what is next themselves, with the buttons to answer.
+  const asked =
+    !!o.delivery?.doorWait || !!o.noDriverNotice || !!o.noAnswerNotice;
 
   return (
-    <ScrollView
-      contentContainerStyle={scrollContent}
-      keyboardShouldPersistTaps="handled"
-    >
+    <FormScroll refreshControl={<Refresh onRefresh={() => q.refetch()} />}>
+      {next && !asked ? (
+        <View accessible className="bg-accent gap-2 rounded-2xl p-4">
+          {o.arrival ? (
+            <View>
+              <Muted className="text-base">Arriving around</Muted>
+              <Text className="text-foreground text-2xl font-bold">
+                {timeRange(o.arrival.from, o.arrival.to)}
+              </Text>
+            </View>
+          ) : null}
+          <Body>
+            <Text className="font-bold">Next: </Text>
+            {next}
+          </Body>
+        </View>
+      ) : null}
       {o.delivery?.doorWait ? (
         <DoorWait driver={driver} wait={o.delivery.doorWait} onChat={onChat} />
       ) : null}
@@ -1314,21 +1352,16 @@ function OrderDetail({
         <Notice>
           {`${o.restaurant.name} needs about ${o.delayMinutes} more minutes. Your food should be ready around ${timeOf(o.estimatedReadyAt)}, and then it comes to you.`}
         </Notice>
-      ) : !stopped && o.estimatedReadyAt && reached < 2 ? (
-        <Chip tone="amber">
-          {`Ready for pickup around ${timeOf(o.estimatedReadyAt)}`}
-        </Chip>
       ) : null}
 
       {o.noDriverNotice && !stopped ? (
         <Card className="gap-3">
-          <Text className="text-foreground text-lg font-bold">
-            We haven’t found a driver yet
-          </Text>
+          <CardTitle>We haven’t found a driver yet</CardTitle>
           <Body>
             Every driver nearby has been asked and we are still trying. You can
             keep waiting, or cancel and pay nothing.
           </Body>
+          <ErrorLine error={keepWaiting.error} />
           <Button
             label="Keep waiting"
             busy={keepWaiting.isPending}
@@ -1337,7 +1370,6 @@ function OrderDetail({
           <Button
             label="Cancel and pay nothing"
             variant="ghost"
-            busy={cancel.isPending}
             onPress={confirmCancel}
           />
         </Card>
@@ -1345,15 +1377,14 @@ function OrderDetail({
 
       {o.noAnswerNotice ? (
         <Card className="gap-3">
-          <Text className="text-foreground text-lg font-bold">
-            {o.restaurant.name} hasn’t answered yet
-          </Text>
+          <CardTitle>{o.restaurant.name} hasn’t answered yet</CardTitle>
           <Body>
             You can keep waiting or cancel for a full refund.
             {o.autoCancelAt
               ? ` If they don’t answer by ${timeOf(o.autoCancelAt)}, we’ll cancel it for you and you won’t be charged.`
               : ""}
           </Body>
+          <ErrorLine error={keepWaiting.error} />
           <Button
             label="Keep waiting"
             busy={keepWaiting.isPending}
@@ -1362,7 +1393,6 @@ function OrderDetail({
           <Button
             label="Cancel for a full refund"
             variant="ghost"
-            busy={cancel.isPending}
             onPress={confirmCancel}
           />
         </Card>
@@ -1375,12 +1405,9 @@ function OrderDetail({
 
       {o.chat.open && !o.delivery?.doorWait ? (
         <Button
-          label={
-            o.chat.unread > 0
-              ? `Message ${o.delivery?.courierFirstName ?? "your driver"} · ${o.chat.unread} new`
-              : `Message ${o.delivery?.courierFirstName ?? "your driver"}`
-          }
-          variant={o.chat.unread > 0 ? "primary" : "ghost"}
+          label={`Message ${o.delivery?.courierFirstName ?? "your driver"}`}
+          variant="ghost"
+          badge={o.chat.unread}
           onPress={onChat}
         />
       ) : null}
@@ -1407,7 +1434,12 @@ function OrderDetail({
           {STEPS.map((step, i) => {
             const done = i <= reached;
             return (
-              <View key={step.status} className="flex-row gap-3">
+              <View
+                key={step.status}
+                accessible
+                accessibilityLabel={`${step.label}. ${done ? ["Done", when(step.status)].filter(Boolean).join(", ") : "Not yet"}${detail(step.status)}`}
+                className="flex-row gap-3"
+              >
                 <View className="items-center">
                   <Dot side={24} tone={done ? "solid" : "outline"}>
                     {done ? (
@@ -1438,13 +1470,8 @@ function OrderDetail({
                   >
                     {step.label}
                   </Text>
-                  <Muted>
-                    {done ? when(step.status) : ""}
-                    {step.status === "accepted" && o.delivery
-                      ? o.delivery.courierFirstName
-                        ? ` · ${o.delivery.courierFirstName}${o.delivery.vehicle ? `, by ${VEHICLE_LABEL[o.delivery.vehicle].toLowerCase()},` : ""} ${reached >= 3 ? "delivers it" : o.delivery.arrivedAt ? "is at the restaurant" : "will deliver it"}`
-                        : " · A driver is matched as your food gets close to ready"
-                      : ""}
+                  <Muted className="text-base">
+                    {`${done ? when(step.status) : ""}${detail(step.status)}`}
                   </Muted>
                 </View>
               </View>
@@ -1466,11 +1493,11 @@ function OrderDetail({
       {o.canReportProblem ? (
         <Card className="gap-3">
           <View className="gap-0.5">
-            <Text className="text-foreground text-lg font-bold">
+            <CardTitle>
               {o.problems.length > 0
                 ? "Is something else wrong?"
                 : "Was something wrong?"}
-            </Text>
+            </CardTitle>
             <Muted className="text-base">
               Tell us within 48 hours of delivery and we’ll look at it.
             </Muted>
@@ -1478,7 +1505,7 @@ function OrderDetail({
           <Button
             label="Report a problem"
             variant="ghost"
-            className="h-12"
+            size="small"
             onPress={() => setReporting(true)}
           />
         </Card>
@@ -1486,18 +1513,28 @@ function OrderDetail({
       {reporting ? (
         <ReportProblem order={o} onClose={() => setReporting(false)} />
       ) : null}
+      {cancelling ? (
+        <ConfirmSheet
+          title="Cancel this order?"
+          confirm="Cancel order"
+          cancel="Keep my order"
+          busy={cancel.isPending}
+          error={cancel.error}
+          onConfirm={() => cancel.mutate({ id })}
+          onClose={() => setCancelling(false)}
+        >
+          {`You pay nothing. The ${formatCents(t.holdCents)} held on your card is released.`}
+        </ConfirmSheet>
+      ) : null}
 
       {o.canCancel && !o.noDriverNotice && !o.noAnswerNotice ? (
-        <Button
-          label="Cancel order"
-          variant="ghost"
-          busy={cancel.isPending}
-          onPress={confirmCancel}
-        />
+        <Button label="Cancel order" variant="ghost" onPress={confirmCancel} />
       ) : null}
 
       <Card className="gap-1">
-        <Muted className="font-semibold uppercase">Delivering to</Muted>
+        <Muted accessibilityRole="header" className="font-semibold uppercase">
+          Delivering to
+        </Muted>
         <Body>{o.customerName}</Body>
         <Body>
           {o.dropoff.line1}
@@ -1510,7 +1547,7 @@ function OrderDetail({
       </Card>
 
       <Card className="gap-2">
-        <Muted className="font-semibold uppercase">
+        <Muted accessibilityRole="header" className="font-semibold uppercase">
           {t.settled ? "Receipt" : "Your order"}
         </Muted>
         {o.items.map((i) => (
@@ -1607,7 +1644,7 @@ function OrderDetail({
 
       {o.ledger && t.settled ? (
         <Card className="gap-1.5">
-          <Muted className="font-semibold uppercase">
+          <Muted accessibilityRole="header" className="font-semibold uppercase">
             Where your money went
           </Muted>
           <Row
@@ -1625,7 +1662,7 @@ function OrderDetail({
           <Row label="OpenDash" value={formatCents(o.ledger.coopCents)} />
         </Card>
       ) : null}
-    </ScrollView>
+    </FormScroll>
   );
 }
 
@@ -1637,89 +1674,107 @@ function OrderList({
   cartOwner,
   onOpen,
   onCart,
+  onBrowse,
 }: {
   cartOwner: string;
   onOpen: (id: string) => void;
   onCart: () => void;
+  onBrowse: () => void;
 }) {
   const q = useQuery({
     ...trpc.order.mine.queryOptions(),
     refetchInterval: 5000,
   });
-  if (q.isLoading) return <Spinner />;
-  if (!q.data?.length) {
+  if (!q.data) return <LoadState query={q} what="your orders" />;
+  if (q.data.length === 0) {
     return (
-      <View className="flex-1 items-center justify-center px-6">
-        <Body className="font-semibold">No orders yet</Body>
-        <Muted className="mt-1 text-center text-base">
-          When you order, you can follow it here.
-        </Muted>
+      <View className="flex-1 justify-center gap-4 px-6">
+        <View className="gap-1">
+          <Text className="text-foreground text-center text-lg font-bold">
+            No orders yet
+          </Text>
+          <Muted className="text-center text-base">
+            When you order, you can follow it here.
+          </Muted>
+        </View>
+        <Button label="Browse restaurants" onPress={onBrowse} />
       </View>
     );
   }
   return (
-    <ScrollView contentContainerStyle={scrollContent}>
-      {q.data.map((o) => (
-        <Card key={o.id} className="gap-3">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Order ${o.number} from ${o.restaurantName}. ${orderHeadline(o)}.${o.unreadIds.length > 0 ? ` ${newMessages(o.unreadIds.length)}.` : ""}`}
-            onPress={() => onOpen(o.id)}
-            className="active:opacity-70"
-          >
-            <View className="gap-2">
-              <View className="flex-row items-start justify-between gap-3">
-                <View className="flex-1">
-                  <Text className="text-foreground text-lg font-bold">
-                    {o.restaurantName}
-                  </Text>
-                  <Muted>
-                    #{o.number} · {dayOf(o.placedAt)} ·{" "}
-                    {formatCents(o.totalCents)}
-                  </Muted>
+    <>
+      <ConnectionBanner query={q} />
+      <ScrollView
+        contentContainerStyle={scrollContent}
+        refreshControl={<Refresh onRefresh={() => q.refetch()} />}
+      >
+        {q.data.map((o) => (
+          <Card key={o.id} className="gap-3">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Order ${o.number} from ${o.restaurantName}, ${dayOf(o.placedAt)}. ${orderStory(o).now.replace(/[.!]$/, "")}. Total ${formatCents(o.totalCents)}.${o.unreadIds.length > 0 ? ` ${newMessages(o.unreadIds.length)}.` : ""}`}
+              onPress={() => onOpen(o.id)}
+              className="active:opacity-70"
+            >
+              <View className="gap-2">
+                <View className="flex-row items-start justify-between gap-3">
+                  <View className="flex-1">
+                    <Text className="text-foreground text-lg font-bold">
+                      {o.restaurantName}
+                    </Text>
+                    <Muted>
+                      #{o.number} · {dayOf(o.placedAt)} ·{" "}
+                      {formatCents(o.totalCents)}
+                    </Muted>
+                  </View>
+                  <Chip
+                    tone={
+                      o.status === "delivered"
+                        ? "gray"
+                        : ["rejected", "cancelled", "failed"].includes(o.status)
+                          ? "amber"
+                          : "green"
+                    }
+                  >
+                    {o.status === "delivered"
+                      ? "Delivered"
+                      : o.status === "rejected"
+                        ? "Not accepted"
+                        : o.status === "cancelled"
+                          ? "Cancelled"
+                          : o.status === "failed"
+                            ? "Not delivered"
+                            : o.status === "picked_up"
+                              ? "On its way"
+                              : o.status === "placed"
+                                ? "Sent"
+                                : o.status === "ready"
+                                  ? "Food is ready"
+                                  : "Accepted"}
+                  </Chip>
                 </View>
-                <Chip
-                  tone={
-                    o.status === "delivered"
-                      ? "gray"
-                      : ["rejected", "cancelled", "failed"].includes(o.status)
-                        ? "amber"
-                        : "green"
-                  }
-                >
-                  {o.status === "delivered"
-                    ? "Delivered"
-                    : o.status === "rejected"
-                      ? "Not accepted"
-                      : o.status === "cancelled"
-                        ? "Cancelled"
-                        : o.status === "failed"
-                          ? "Not delivered"
-                          : o.status === "picked_up"
-                            ? "On its way"
-                            : o.status === "placed"
-                              ? "Sent"
-                              : "Being prepared"}
-                </Chip>
+                {FINISHED.includes(o.status) ? null : (
+                  <Body className="font-semibold">{orderStory(o).now}</Body>
+                )}
+                {o.unreadIds.length > 0 ? (
+                  <Text className="text-primary text-base font-semibold">
+                    {`${newMessages(o.unreadIds.length)} from ${o.courierFirstName ?? "your driver"}`}
+                  </Text>
+                ) : null}
               </View>
-              {o.unreadIds.length > 0 ? (
-                <Text className="text-primary text-base font-semibold">
-                  {`${newMessages(o.unreadIds.length)} from ${o.courierFirstName ?? "your driver"}`}
-                </Text>
-              ) : null}
-            </View>
-          </Pressable>
-          {o.canOrderAgain ? (
-            <OrderAgain
-              orderId={o.id}
-              orderNumber={o.number}
-              cartOwner={cartOwner}
-              onCart={onCart}
-            />
-          ) : null}
-        </Card>
-      ))}
-    </ScrollView>
+            </Pressable>
+            {o.canOrderAgain ? (
+              <OrderAgain
+                orderId={o.id}
+                orderNumber={o.number}
+                cartOwner={cartOwner}
+                onCart={onCart}
+              />
+            ) : null}
+          </Card>
+        ))}
+      </ScrollView>
+    </>
   );
 }
 
@@ -1755,6 +1810,8 @@ function AddressSheet({
         }
       : EMPTY_ADDRESS,
   );
+  const [removing, setRemoving] = useState(false);
+  const notes = useRef<TextInputType>(null);
   const find = useAddressCheck();
   const set = (key: keyof typeof form) => (text: string) => {
     find.clear();
@@ -1796,101 +1853,95 @@ function AddressSheet({
     address?.line1 === form.line1 &&
     address.postalCode === form.postalCode &&
     !address.approximate;
-  return (
-    <Sheet onClose={onClose}>
-      <ScrollView
-        contentContainerStyle={{ gap: 12, padding: 20 }}
-        keyboardShouldPersistTaps="handled"
+  if (removing && address) {
+    return (
+      <Sheet
+        onClose={onClose}
+        footer={
+          <>
+            <ErrorLine error={remove.error} />
+            <Button
+              label="Remove address"
+              busy={remove.isPending}
+              onPress={() => remove.mutate({ id: address.id })}
+            />
+            <Button
+              label="Keep it"
+              variant="ghost"
+              disabled={remove.isPending}
+              onPress={() => setRemoving(false)}
+            />
+          </>
+        }
       >
-        <Text style={{ fontSize: 22, fontWeight: "700", color: colors.ink }}>
-          {address ? "Edit address" : "Add an address"}
-        </Text>
-        <Field
-          label="Name for this address"
-          placeholder="Home, Work"
-          value={form.label}
-          onChangeText={set("label")}
-          maxLength={30}
+        <SheetTitle>{`Remove ${address.label ?? address.line1}?`}</SheetTitle>
+        <SheetText>
+          {`${address.line1}, ${address.city} is taken off your saved addresses. Orders you already placed don’t change.`}
+        </SheetText>
+      </Sheet>
+    );
+  }
+  return (
+    <Sheet
+      onClose={onClose}
+      footer={
+        find.question ? null : (
+          <>
+            <ErrorLine error={save.error} />
+            <Button
+              label={
+                ok ? "Save address" : "Fill in street, city, state and ZIP"
+              }
+              busy={find.busy || save.isPending}
+              disabled={!ok}
+              onPress={() => {
+                if (placed) send(form);
+                else void find.check(form, (spot) => send(form, spot));
+              }}
+            />
+          </>
+        )
+      }
+    >
+      <SheetTitle>{address ? "Edit address" : "Add an address"}</SheetTitle>
+      {find.question ? (
+        <AddressQuestion
+          question={find.question}
+          onUse={(found, spot) => {
+            find.clear();
+            setForm((f) => ({ ...f, ...found }));
+            send(found, spot);
+          }}
+          onKeep={() => {
+            find.clear();
+            send(form);
+          }}
         />
-        <Field
-          label="Street address"
-          value={form.line1}
-          onChangeText={set("line1")}
+      ) : null}
+      <AddressFields value={form} onChange={(key) => set(key)} next={notes} />
+      <Field
+        ref={notes}
+        label="Note for the driver"
+        placeholder="Buzzer, which door, where to leave it"
+        value={form.notes}
+        onChangeText={set("notes")}
+        maxLength={240}
+      />
+      <Field
+        label="Name for this address (optional)"
+        placeholder="Home, Work"
+        value={form.label}
+        onChangeText={set("label")}
+        maxLength={30}
+      />
+      {address ? (
+        <Button
+          label="Remove this address"
+          variant="quiet"
+          size="small"
+          onPress={() => setRemoving(true)}
         />
-        <Field
-          label="Apt or unit"
-          value={form.line2}
-          onChangeText={set("line2")}
-        />
-        <View style={{ flexDirection: "row", gap: 8 }}>
-          <Field
-            label="City"
-            flex={3}
-            value={form.city}
-            onChangeText={set("city")}
-          />
-          <Field
-            label="State"
-            flex={1.4}
-            value={form.state}
-            onChangeText={set("state")}
-            autoCapitalize="characters"
-          />
-          <Field
-            label="ZIP"
-            flex={2}
-            value={form.postalCode}
-            onChangeText={set("postalCode")}
-            keyboardType="numbers-and-punctuation"
-          />
-        </View>
-        <Field
-          label="Note for the driver"
-          value={form.notes}
-          onChangeText={set("notes")}
-          maxLength={240}
-        />
-        {save.error ? (
-          <Text
-            accessibilityRole="alert"
-            style={{ color: "#B3261E", fontSize: 16 }}
-          >
-            {errorText(save.error)}
-          </Text>
-        ) : null}
-        {find.question ? (
-          <AddressQuestion
-            question={find.question}
-            onUse={(found, spot) => {
-              find.clear();
-              setForm((f) => ({ ...f, ...found }));
-              send(found, spot);
-            }}
-            onKeep={() => {
-              find.clear();
-              send(form);
-            }}
-          />
-        ) : (
-          <Button
-            label="Save address"
-            busy={find.busy || save.isPending}
-            disabled={!ok}
-            onPress={() => {
-              if (placed) send(form);
-              else void find.check(form, (spot) => send(form, spot));
-            }}
-          />
-        )}
-        {address ? (
-          <Button
-            label="Remove this address"
-            variant="quiet"
-            busy={remove.isPending}
-            onPress={() => remove.mutate({ id: address.id })}
-          />
-        ) : null}
-      </ScrollView>
+      ) : null}
     </Sheet>
   );
 }
@@ -1899,16 +1950,13 @@ function Account({ me }: { me: Me }) {
   const saved = useQuery(trpc.me.addresses.queryOptions());
   const [editing, setEditing] = useState<SavedAddress | "new" | null>(null);
   return (
-    <ScrollView
-      contentContainerStyle={scrollContent}
-      keyboardShouldPersistTaps="handled"
-    >
+    <FormScroll>
       <ProfileCard me={me} />
       <Card className="gap-3">
-        <Text className="text-foreground text-lg font-bold">
-          Saved addresses
-        </Text>
-        {saved.data?.length === 0 ? (
+        <CardTitle>Saved addresses</CardTitle>
+        {!saved.data ? (
+          <LoadState query={saved} what="your addresses" />
+        ) : saved.data.length === 0 ? (
           <Muted className="text-base">
             Addresses you order to are saved here.
           </Muted>
@@ -1917,7 +1965,7 @@ function Account({ me }: { me: Me }) {
           <Pressable
             key={a.id}
             accessibilityRole="button"
-            accessibilityLabel={`Edit ${a.label ?? a.line1}`}
+            accessibilityLabel={`${a.label ? `${a.label}, ` : ""}${a.line1}, ${a.city}. Edit`}
             onPress={() => setEditing(a)}
             className="border-border flex-row items-center gap-3 border-t pt-3 active:opacity-70"
           >
@@ -1941,14 +1989,14 @@ function Account({ me }: { me: Me }) {
         />
       </Card>
       <Card className="gap-2">
-        <Text className="text-foreground text-lg font-bold">Payment</Text>
+        <CardTitle>Payment</CardTitle>
         <Muted className="text-base">
           Test payments are on, so there are no cards to save yet. Saved cards
           arrive with real payments.
         </Muted>
       </Card>
       <Card className="gap-2">
-        <Text className="text-foreground text-lg font-bold">Notifications</Text>
+        <CardTitle>Notifications</CardTitle>
         <Muted className="text-base">
           Order updates show in the app while it is open. Phone notifications
           are not switched on yet.
@@ -1961,18 +2009,40 @@ function Account({ me }: { me: Me }) {
           onClose={() => setEditing(null)}
         />
       ) : null}
-    </ScrollView>
+    </FormScroll>
   );
 }
 
 // ------------------------------------------------------------------ Shell
 
 const CUSTOMER_TABS = [
-  ["restaurants", "Home"],
+  ["restaurants", "Restaurants"],
   ["orders", "Orders"],
   ["account", "Account"],
 ] as const;
 type CustomerTab = (typeof CUSTOMER_TABS)[number][0];
+
+/** The way back to the cart, on every screen, as long as it has food in it. */
+function CartBar({
+  cartOwner,
+  onPress,
+}: {
+  cartOwner: string;
+  onPress: () => void;
+}) {
+  const { cart, count, subtotalCents } = useCart(cartOwner);
+  if (!cart) return null;
+  const label = `View cart · ${count} ${count === 1 ? "item" : "items"} · ${formatCents(subtotalCents)}`;
+  return (
+    <View className="border-border border-t px-5 pt-3 pb-2">
+      <Button
+        label={label}
+        accessibilityLabel={`${label.replaceAll(" · ", ", ")}, from ${cart.restaurantName}`}
+        onPress={onPress}
+      />
+    </View>
+  );
+}
 
 function OrderScreen({
   id,
@@ -1997,7 +2067,7 @@ function OrderScreen({
         eyebrow={o ? `Order #${o.number} · ${o.restaurant.name}` : " "}
         title={
           o
-            ? orderHeadline({
+            ? orderStory({
                 status: o.status,
                 restaurantName: o.restaurant.name,
                 courierFirstName: o.delivery?.courierFirstName,
@@ -2005,21 +2075,21 @@ function OrderScreen({
                 leftAtDoor: o.delivery?.leftAtDoor,
                 atDoor: !!o.delivery?.doorWait,
                 noDriverNotice: o.noDriverNotice,
-              })
+                waitingToCook: o.waitingToCook,
+              }).now
             : "Your order"
         }
       />
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={{ flex: 1 }}
-      >
+      <ConnectionBanner query={q} />
+      <View style={{ flex: 1 }}>
         <OrderDetail
           id={id}
           cartOwner={cartOwner}
           onChat={onChat}
           onCart={onCart}
         />
-      </KeyboardAvoidingView>
+      </View>
+      <CartBar cartOwner={cartOwner} onPress={onCart} />
     </Screen>
   );
 }
@@ -2027,7 +2097,7 @@ function OrderScreen({
 export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
   const [view, setView] = useState<View_>({ name: "home" });
   const [tab, setTab] = useState<CustomerTab>("restaurants");
-  const { cart, count, subtotalCents } = useCart(cartOwner);
+  const { cart } = useCart(cartOwner);
   const menu = useQuery(
     trpc.restaurant.bySlug.queryOptions(
       { slug: view.name === "restaurant" ? view.slug : "" },
@@ -2044,7 +2114,7 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
         : false,
   }).data;
   const newsId = (o: NonNullable<typeof orders>[number]) =>
-    `${o.id} ${orderHeadline(o)}`;
+    `${o.id} ${orderStory(o).now}`;
   useNewIds(orders?.map(newsId), (fresh) => {
     // They just sent a "placed" order themselves, so that one is no news.
     const changed = orders?.filter(
@@ -2052,7 +2122,7 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
     );
     if (!changed?.length) return;
     buzz("gentle");
-    changed.forEach((o) => announce(`Order ${o.number}. ${orderHeadline(o)}`));
+    changed.forEach((o) => announce(`Order ${o.number}. ${orderStory(o).now}`));
   });
   const unread = orders?.flatMap((o) => o.unreadIds);
   useNewIds(unread, (fresh) => {
@@ -2065,42 +2135,68 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
     announce(`New message from ${from.courierFirstName ?? "your driver"}.`);
   });
 
+  const toMenu = () =>
+    setView(
+      cart
+        ? { name: "restaurant", slug: cart.restaurantSlug }
+        : { name: "home" },
+    );
+  const back = () => {
+    switch (view.name) {
+      case "restaurant":
+        return setView({ name: "home" });
+      case "cart":
+        return toMenu();
+      case "checkout":
+        return setView({ name: "cart" });
+      case "order":
+        setTab("orders");
+        return setView({ name: "home" });
+      case "chat":
+        // Opening the chat marked it as read, so clear the badge too.
+        void queryClient.invalidateQueries({ queryKey: trpc.order.pathKey() });
+        return setView({ name: "order", id: view.id });
+      default:
+        return setTab("restaurants");
+    }
+  };
+  // The chat has its own.
+  useBack(
+    view.name === "chat" || (view.name === "home" && tab === "restaurants")
+      ? null
+      : back,
+  );
+
   if (view.name === "restaurant") {
     return (
       <Screen>
         <Header
-          onBack={() => setView({ name: "home" })}
-          backLabel="Home"
+          onBack={back}
+          backLabel="Restaurants"
           eyebrow={menu.data?.cuisine ?? " "}
           title={menu.data?.name ?? " "}
         />
-        <Menu
-          slug={view.slug}
+        <Menu slug={view.slug} cartOwner={cartOwner} />
+        <CartBar
           cartOwner={cartOwner}
-          onCheckout={() => setView({ name: "cart" })}
+          onPress={() => setView({ name: "cart" })}
         />
       </Screen>
     );
   }
   if (view.name === "cart") {
-    const back = () =>
-      setView(
-        cart
-          ? { name: "restaurant", slug: cart.restaurantSlug }
-          : { name: "home" },
-      );
     return (
       <Screen>
         <Header
           onBack={back}
-          backLabel={cart ? "Menu" : "Home"}
+          backLabel={cart ? "Menu" : "Restaurants"}
           eyebrow={cart?.restaurantName}
           title="Your cart"
         />
         <Cart
           cartOwner={cartOwner}
           onBrowse={() => setView({ name: "home" })}
-          onAddMore={back}
+          onAddMore={toMenu}
           onCheckout={() => setView({ name: "checkout" })}
         />
       </Screen>
@@ -2110,7 +2206,7 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
     return (
       <Screen>
         <Header
-          onBack={() => setView({ name: "cart" })}
+          onBack={back}
           backLabel="Cart"
           eyebrow={cart?.restaurantName}
           title="Checkout"
@@ -2128,10 +2224,7 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
     return (
       <OrderScreen
         id={view.id}
-        onBack={() => {
-          setTab("orders");
-          setView({ name: "home" });
-        }}
+        onBack={back}
         cartOwner={cartOwner}
         onChat={() => setView({ name: "chat", id: view.id })}
         onCart={() => setView({ name: "cart" })}
@@ -2139,19 +2232,7 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
     );
   }
   if (view.name === "chat") {
-    return (
-      <ChatScreen
-        orderId={view.id}
-        backLabel="Order"
-        onBack={() => {
-          // Opening the chat marked it as read, so clear the badge too.
-          void queryClient.invalidateQueries({
-            queryKey: trpc.order.pathKey(),
-          });
-          setView({ name: "order", id: view.id });
-        }}
-      />
-    );
+    return <ChatScreen orderId={view.id} backLabel="Order" onBack={back} />;
   }
 
   return (
@@ -2176,19 +2257,16 @@ export function CustomerApp({ me, cartOwner }: { me: Me; cartOwner: string }) {
             cartOwner={cartOwner}
             onOpen={(id) => setView({ name: "order", id })}
             onCart={() => setView({ name: "cart" })}
+            onBrowse={() => setTab("restaurants")}
           />
         ) : (
           <Account me={me} />
         )}
       </View>
-      {cart && count > 0 && tab !== "account" ? (
-        <View className="border-border border-t px-5 pt-3 pb-1">
-          <Button
-            label={`View cart · ${cart.restaurantName} · ${formatCents(subtotalCents)}`}
-            onPress={() => setView({ name: "cart" })}
-          />
-        </View>
-      ) : null}
+      <CartBar
+        cartOwner={cartOwner}
+        onPress={() => setView({ name: "cart" })}
+      />
       <Tabs
         tabs={CUSTOMER_TABS}
         value={tab}

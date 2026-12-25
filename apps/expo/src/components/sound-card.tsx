@@ -1,4 +1,4 @@
-import { Switch, Text, View } from "react-native";
+import { View } from "react-native";
 
 import type { SoundOwner } from "~/utils/alerts";
 import {
@@ -8,7 +8,7 @@ import {
   stopSound,
   useSoundOn,
 } from "~/utils/alerts";
-import { Card, colors, Muted } from "./ui";
+import { Card, CardTitle, Muted, Toggle } from "./ui";
 
 /** The sound switch, and what to expect from alerts on this phone. */
 export function SoundCard({ owner }: { owner: SoundOwner }) {
@@ -18,19 +18,18 @@ export function SoundCard({ owner }: { owner: SoundOwner }) {
   return (
     <Card className="gap-2">
       <View className="flex-row items-center justify-between gap-3">
-        <Text className="text-foreground flex-1 text-lg font-bold">
-          {on ? "Sound on" : "Sound off"}
-        </Text>
-        <Switch
-          accessibilityLabel={`Sound for each new ${what}`}
+        <View className="flex-1">
+          <CardTitle>{on ? "Sound is on" : "Sound is off"}</CardTitle>
+        </View>
+        <Toggle
+          label={`Sound for each new ${what}`}
           value={on}
-          onValueChange={(next) => {
+          onChange={(next) => {
             setSoundOn(owner, next);
             // Play it once, so they know what to listen for.
             if (next) void playSound(sound, owner);
             else stopSound(sound);
           }}
-          trackColor={{ true: colors.green, false: colors.line }}
         />
       </View>
       <Muted className="text-base">

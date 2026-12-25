@@ -3,6 +3,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   Text,
   TextInput,
   View,
@@ -12,7 +13,16 @@ import type { AccountKind } from "~/utils/accounts";
 import { accounts, useAccounts } from "~/utils/accounts";
 import { queryClient } from "~/utils/api";
 import { authClient } from "~/utils/auth";
-import { Button, colors, Muted, Screen, Title } from "./ui";
+import {
+  Button,
+  colors,
+  ErrorLine,
+  Muted,
+  Screen,
+  Tile,
+  Title,
+  useBack,
+} from "./ui";
 
 const CHOICES: { kind: AccountKind; title: string; body: string }[] = [
   {
@@ -40,48 +50,59 @@ function Wordmark() {
   );
 }
 
+/** In the middle of the screen, and scrolling when large text needs it. */
+const centered = {
+  flexGrow: 1,
+  justifyContent: "center",
+  gap: 24,
+  paddingHorizontal: 24,
+  paddingVertical: 24,
+} as const;
+
 /** The first screen, and the "add account" screen: pick an experience. */
 export function ChooseExperience() {
   const { accounts: list } = useAccounts();
   const adding = list.length > 0;
+  useBack(adding ? () => accounts.cancel() : null);
   return (
-    <Screen
-      style={{ justifyContent: "center", gap: 24, paddingHorizontal: 24 }}
-    >
-      <Wordmark />
-      <View className="gap-2">
-        <Title>{adding ? "Add an account" : "Welcome"}</Title>
-        <Muted className="text-base">
-          What would you like to sign in as? Each account does one thing, and
-          you can add more later.
-        </Muted>
-      </View>
-      <View className="gap-3">
-        {CHOICES.map((c) => (
-          <Pressable
-            key={c.kind}
-            accessibilityRole="button"
-            accessibilityLabel={c.title}
-            onPress={() => accounts.choose(c.kind)}
-            className="border-border flex-row items-center gap-3 rounded-2xl border p-4 active:opacity-70"
-          >
-            <View className="flex-1 gap-0.5">
-              <Text className="text-foreground text-lg font-bold">
-                {c.title}
-              </Text>
-              <Muted>{c.body}</Muted>
-            </View>
-            <Text className="text-muted-foreground text-2xl">›</Text>
-          </Pressable>
-        ))}
-      </View>
-      {adding ? (
-        <Button
-          label="Cancel"
-          variant="quiet"
-          onPress={() => accounts.cancel()}
-        />
-      ) : null}
+    <Screen>
+      <ScrollView contentContainerStyle={centered}>
+        <Wordmark />
+        <View className="gap-2">
+          <Title>{adding ? "Add an account" : "Welcome"}</Title>
+          <Muted className="text-base">
+            What would you like to sign in as? Each account does one thing, and
+            you can add more later.
+          </Muted>
+        </View>
+        <View className="gap-3">
+          {CHOICES.map((c) => (
+            <Pressable
+              key={c.kind}
+              accessibilityRole="button"
+              accessibilityLabel={`${c.title}. ${c.body}`}
+              onPress={() => accounts.choose(c.kind)}
+              className="flex-row items-center gap-3 rounded-2xl border border-[#7F8C84] p-4 active:opacity-70"
+            >
+              <Tile name={c.title} kind={c.kind} side={52} />
+              <View className="flex-1 gap-0.5">
+                <Text className="text-foreground text-lg font-bold">
+                  {c.title}
+                </Text>
+                <Muted className="text-base">{c.body}</Muted>
+              </View>
+              <Text className="text-muted-foreground text-2xl">›</Text>
+            </Pressable>
+          ))}
+        </View>
+        {adding ? (
+          <Button
+            label="Cancel"
+            variant="quiet"
+            onPress={() => accounts.cancel()}
+          />
+        ) : null}
+      </ScrollView>
     </Screen>
   );
 }
@@ -107,6 +128,7 @@ export function SignIn({ kind }: { kind: AccountKind }) {
   const [step, setStep] = useState<"email" | "code">("email");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resent, setResent] = useState(false);
 
   async function sendCode(typed = email) {
     const address = typed.trim();
@@ -122,6 +144,7 @@ export function SignIn({ kind }: { kind: AccountKind }) {
         setError(res.error.message ?? "We couldn’t send a code. Try again.");
         return;
       }
+      setResent(step === "code");
       setStep("code");
     } catch {
       setError("We couldn’t reach the server. Check your connection.");
@@ -151,8 +174,25 @@ export function SignIn({ kind }: { kind: AccountKind }) {
     }
   }
 
-  const inputClass =
-    "border-border text-foreground h-14 rounded-xl border px-4 text-lg";
+  const back = () => {
+    if (step === "email") return accounts.backToChoices();
+    setStep("email");
+    setCode("");
+    setError(null);
+    setResent(false);
+  };
+  useBack(back);
+
+  const input = {
+    minHeight: 56,
+    borderWidth: 1,
+    borderColor: colors.edge,
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    fontSize: 18,
+    color: colors.ink,
+  };
 
   return (
     <Screen>
@@ -160,7 +200,10 @@ export function SignIn({ kind }: { kind: AccountKind }) {
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={{ flex: 1 }}
       >
-        <View className="flex-1 justify-center gap-6 px-6">
+        <ScrollView
+          contentContainerStyle={centered}
+          keyboardShouldPersistTaps="handled"
+        >
           <Wordmark />
           <View className="gap-2">
             <Title>
@@ -176,7 +219,7 @@ export function SignIn({ kind }: { kind: AccountKind }) {
           {step === "email" ? (
             <TextInput
               accessibilityLabel="Email"
-              className={inputClass}
+              style={input}
               placeholder="you@example.com"
               placeholderTextColor={colors.muted}
               autoCapitalize="none"
@@ -191,9 +234,9 @@ export function SignIn({ kind }: { kind: AccountKind }) {
           ) : (
             <TextInput
               accessibilityLabel="6-digit code"
-              className={inputClass}
+              style={input}
               placeholder="000000"
-              placeholderTextColor={colors.line}
+              placeholderTextColor={colors.muted}
               keyboardType="number-pad"
               autoComplete="one-time-code"
               textContentType="oneTimeCode"
@@ -204,13 +247,11 @@ export function SignIn({ kind }: { kind: AccountKind }) {
             />
           )}
 
-          {error ? (
-            <Text
-              accessibilityRole="alert"
-              className="text-destructive text-base"
-            >
-              {error}
-            </Text>
+          <ErrorLine error={error} />
+          {resent && !error ? (
+            <Muted accessibilityLiveRegion="polite" className="text-base">
+              ✓ We sent a new code. Use the newest one.
+            </Muted>
           ) : null}
 
           {step === "email" ? (
@@ -221,11 +262,7 @@ export function SignIn({ kind }: { kind: AccountKind }) {
                 disabled={!email.includes("@")}
                 onPress={() => void sendCode()}
               />
-              <Button
-                label="Back"
-                variant="quiet"
-                onPress={() => accounts.backToChoices()}
-              />
+              <Button label="Back" variant="quiet" onPress={back} />
             </View>
           ) : (
             <View className="gap-2">
@@ -236,17 +273,22 @@ export function SignIn({ kind }: { kind: AccountKind }) {
                 onPress={() => void verify()}
               />
               <Button
+                label="Send a new code"
+                variant="ghost"
+                disabled={busy}
+                onPress={() => {
+                  setCode("");
+                  void sendCode();
+                }}
+              />
+              <Button
                 label="Use a different email"
                 variant="quiet"
-                onPress={() => {
-                  setStep("email");
-                  setCode("");
-                  setError(null);
-                }}
+                onPress={back}
               />
             </View>
           )}
-        </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </Screen>
   );

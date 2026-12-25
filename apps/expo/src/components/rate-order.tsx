@@ -3,11 +3,20 @@ import { Pressable, Text, View } from "react-native";
 import { useMutation } from "@tanstack/react-query";
 
 import type { Thumb } from "@opendash/validators";
-import { errorText, THUMB_LABEL } from "@opendash/validators";
+import { THUMB_LABEL } from "@opendash/validators";
 
 import type { RouterOutputs } from "~/utils/api";
 import { queryClient, trpc } from "~/utils/api";
-import { Body, Button, Card, colors, Field, Muted } from "./ui";
+import {
+  Body,
+  Button,
+  Card,
+  CardTitle,
+  colors,
+  ErrorLine,
+  Field,
+  Muted,
+} from "./ui";
 
 type Order = RouterOutputs["order"]["byId"];
 
@@ -46,21 +55,22 @@ function Question({
           return (
             <Pressable
               key={thumb}
-              accessibilityRole="button"
+              accessibilityRole="radio"
               accessibilityLabel={`${QUESTION[about]} ${THUMB_LABEL[thumb]}`}
-              accessibilityState={{ selected: on, disabled: rate.isPending }}
+              accessibilityState={{ checked: on, disabled: rate.isPending }}
               disabled={rate.isPending}
               onPress={() => rate.mutate({ orderId: order.id, about, thumb })}
               style={{
                 flex: 1,
-                height: 52,
+                minHeight: 52,
+                paddingVertical: 8,
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "center",
                 gap: 8,
                 borderRadius: 12,
                 borderWidth: 2,
-                borderColor: on ? colors.green : colors.line,
+                borderColor: on ? colors.green : colors.edge,
                 backgroundColor: on ? colors.tint : "#FFFFFF",
               }}
             >
@@ -88,7 +98,7 @@ function Question({
             <Button
               label="Save note"
               variant="ghost"
-              className="h-12"
+              size="small"
               busy={rate.isPending}
               onPress={() =>
                 rate.mutate({ orderId: order.id, about, thumb: chosen, note })
@@ -106,22 +116,15 @@ function Question({
           <Button
             label="Report a problem"
             variant="ghost"
-            className="h-12"
+            size="small"
             onPress={onReport}
           />
         </>
       ) : null}
-      {rate.isSuccess ? (
+      {rate.isSuccess && note.trim() === savedNote ? (
         <Muted accessibilityLiveRegion="polite">Thanks, saved.</Muted>
       ) : null}
-      {rate.error ? (
-        <Text
-          accessibilityRole="alert"
-          style={{ color: "#B3261E", fontSize: 16 }}
-        >
-          {errorText(rate.error)}
-        </Text>
-      ) : null}
+      <ErrorLine error={rate.error} />
     </View>
   );
 }
@@ -142,7 +145,7 @@ export function RateOrder({
     if (given.length === 0) return null;
     return (
       <Card className="gap-1">
-        <Text className="text-foreground text-lg font-bold">Your rating</Text>
+        <CardTitle>Your rating</CardTitle>
         <Body>{given.join(" ")}</Body>
       </Card>
     );
@@ -150,9 +153,7 @@ export function RateOrder({
   return (
     <Card className="gap-4">
       <View className="gap-0.5">
-        <Text className="text-foreground text-lg font-bold">
-          How did it go?
-        </Text>
+        <CardTitle>How did it go?</CardTitle>
         <Muted>
           Optional. You can change your answers for 48 hours. The restaurant
           sees what you say about the food, without your name. Drivers only see

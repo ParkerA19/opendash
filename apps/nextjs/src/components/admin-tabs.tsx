@@ -12,7 +12,10 @@ export function AdminTabs() {
     pathname === href ||
     (href === "/admin/orders" && pathname.startsWith("/admin/orders/"));
   return (
-    <nav className="mb-6 flex gap-1 overflow-x-auto border-b">
+    <nav
+      aria-label="Operator pages"
+      className="-mx-4 mb-6 flex overflow-x-auto border-b px-2 sm:mx-0 sm:gap-1 sm:px-0"
+    >
       {[
         { href: "/admin", label: "Live orders" },
         { href: "/admin/orders", label: "All orders" },
@@ -25,7 +28,7 @@ export function AdminTabs() {
           href={t.href}
           aria-current={isHere(t.href) ? "page" : undefined}
           className={cn(
-            "-mb-px border-b-2 px-4 py-2 text-sm font-semibold whitespace-nowrap",
+            "flex min-h-11 items-center border-b-2 px-2.5 text-sm font-semibold whitespace-nowrap focus-visible:-outline-offset-2 sm:px-4",
             isHere(t.href)
               ? "border-primary text-primary"
               : "text-muted-foreground hover:text-foreground border-transparent",

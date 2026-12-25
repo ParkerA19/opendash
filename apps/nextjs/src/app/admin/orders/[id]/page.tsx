@@ -8,12 +8,13 @@ import { useQuery } from "@tanstack/react-query";
 import type { RouterOutputs } from "@opendash/api";
 import { formatCents, THUMB_LABEL } from "@opendash/validators";
 
-import { AdminTabs } from "~/components/admin-tabs";
-import { Gate, Page } from "~/components/header";
+import { AdminPage } from "~/components/admin-page";
+import { formatDateTime } from "~/components/format";
+import { ConnectionLost, Waiting } from "~/components/load";
 import { isLive, ManageOrder } from "~/components/manage-order";
 import { ProblemReports } from "~/components/order-problems";
 import { OrderStatusChip } from "~/components/order-status";
-import { Button, Card, dateTimeOf, Empty } from "~/components/ui";
+import { Button, Card, Empty } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
 type Order = RouterOutputs["admin"]["order"];
@@ -108,13 +109,15 @@ function OrderStory({ id }: { id: string }) {
   );
   const [managing, setManaging] = useState(false);
   const o = q.data;
-  if (q.isLoading) {
-    return <p className="text-muted-foreground text-sm">Loading the order…</p>;
-  }
   if (!o) {
-    return (
+    return !["NOT_FOUND", "BAD_REQUEST"].includes(q.error?.data?.code ?? "") ? (
+      <Waiting query={q} what="the order" />
+    ) : (
       <Empty title="We couldn’t find that order">
-        <Link href="/admin/orders" className="text-primary font-medium">
+        <Link
+          href="/admin/orders"
+          className="text-primary font-medium underline"
+        >
           See all orders
         </Link>
       </Empty>
@@ -126,9 +129,10 @@ function OrderStory({ id }: { id: string }) {
 
   return (
     <>
+      {live ? <ConnectionLost query={q} /> : null}
       <button
         type="button"
-        className="text-muted-foreground text-sm"
+        className="text-muted-foreground min-h-11 text-sm"
         // Back to the list as it was, filters included.
         onClick={() =>
           window.history.length > 1
@@ -138,29 +142,39 @@ function OrderStory({ id }: { id: string }) {
       >
         ← Back
       </button>
-      <div className="mt-2 flex flex-wrap items-center gap-3">
-        <h2 className="text-2xl font-bold">Order #{row.number}</h2>
-        <OrderStatusChip status={row.status} />
-        <span className="flex-1" />
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-3xl font-bold">Order #{row.number}</h1>
+            <OrderStatusChip status={row.status} />
+          </div>
+          {row.placedAt ? (
+            <p className="text-muted-foreground mt-1 text-sm">
+              Placed {formatDateTime(row.placedAt)}
+            </p>
+          ) : null}
+        </div>
         {live ? (
           <Button onClick={() => setManaging(true)}>Manage</Button>
         ) : null}
       </div>
-      <p className="text-muted-foreground mt-1 text-sm">
-        {row.placedAt ? `Placed ${dateTimeOf(row.placedAt)}` : ""}
-      </p>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_360px]">
         <div className="flex flex-col gap-6">
           <Card>
-            <h3 className="text-lg font-bold">What happened</h3>
+            <h2 className="text-lg font-bold">What happened</h2>
+            {o.events.length === 0 ? (
+              <p className="text-muted-foreground mt-1 text-sm">
+                No steps were recorded for this order.
+              </p>
+            ) : null}
             <ol className="mt-3 flex flex-col divide-y">
               {timeline(o.events).map((e) => (
                 <li key={e.id} className="py-2.5 text-sm">
                   <div className="flex justify-between gap-3">
                     <span className="font-semibold">{stepText(e)}</span>
                     <span className="text-muted-foreground whitespace-nowrap">
-                      {dateTimeOf(e.createdAt)}
+                      {formatDateTime(e.createdAt)}
                     </span>
                   </div>
                   <p className="text-muted-foreground">
@@ -169,7 +183,7 @@ function OrderStory({ id }: { id: string }) {
                       e.note && e.fromStatus !== e.toStatus ? e.note : null,
                     ]
                       .filter(Boolean)
-                      .join(" · ")}
+                      .join(". ")}
                   </p>
                 </li>
               ))}
@@ -179,7 +193,7 @@ function OrderStory({ id }: { id: string }) {
           <ProblemReports problems={o.problems} />
           {o.problems.length === 0 ? (
             <Card>
-              <h3 className="text-lg font-bold">Problems</h3>
+              <h2 className="text-lg font-bold">Problems</h2>
               <p className="text-muted-foreground mt-1 text-sm">
                 The customer has not reported anything.
               </p>
@@ -195,7 +209,7 @@ function OrderStory({ id }: { id: string }) {
 
           {o.rating ? (
             <Card>
-              <h3 className="text-lg font-bold">What the customer thought</h3>
+              <h2 className="text-lg font-bold">What the customer thought</h2>
               <dl className="mt-3 flex flex-col gap-2 text-sm">
                 {(
                   [
@@ -218,7 +232,7 @@ function OrderStory({ id }: { id: string }) {
 
         <aside className="flex flex-col gap-6">
           <Card>
-            <h3 className="text-lg font-bold">People</h3>
+            <h2 className="text-lg font-bold">People</h2>
             <dl className="mt-3 flex flex-col gap-3 text-sm">
               <Person
                 role="Customer"
@@ -248,7 +262,7 @@ function OrderStory({ id }: { id: string }) {
           </Card>
 
           <Card>
-            <h3 className="text-lg font-bold">Items</h3>
+            <h2 className="text-lg font-bold">Items</h2>
             <ul className="mt-3 flex flex-col gap-2 text-sm">
               {o.items.map((i) => (
                 <li key={i.id} className="flex justify-between gap-3">
@@ -270,7 +284,7 @@ function OrderStory({ id }: { id: string }) {
           </Card>
 
           <Card>
-            <h3 className="text-lg font-bold">Money</h3>
+            <h2 className="text-lg font-bold">Money</h2>
             <dl className="mt-3 flex flex-col gap-1 text-sm">
               <Lines
                 rows={[
@@ -307,7 +321,7 @@ function OrderStory({ id }: { id: string }) {
             </dl>
             {m.settled || over ? (
               <>
-                <h4 className="mt-4 text-sm font-bold">Who got what</h4>
+                <h3 className="mt-4 text-sm font-bold">Who got what</h3>
                 <dl className="mt-1 flex flex-col gap-1 text-sm">
                   <Lines
                     rows={[
@@ -335,12 +349,8 @@ export default function AdminOrderPage(props: {
 }) {
   const { id } = use(props.params);
   return (
-    <Page>
-      <Gate need="admin">
-        <h1 className="mb-4 text-3xl font-bold">Operator</h1>
-        <AdminTabs />
-        <OrderStory id={id} />
-      </Gate>
-    </Page>
+    <AdminPage>
+      <OrderStory id={id} />
+    </AdminPage>
   );
 }

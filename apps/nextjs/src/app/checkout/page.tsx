@@ -19,11 +19,13 @@ import { useCart } from "~/components/cart";
 import { Gate, Page } from "~/components/header";
 import {
   Button,
+  buttonClass,
   Card,
   Empty,
   Field,
   Input,
   Notice,
+  ToggleChip,
   ZipInput,
 } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
@@ -138,11 +140,15 @@ function Checkout() {
 
   if (!cart) {
     return (
-      <Empty title="Your cart is empty">
-        <Link href="/" className="text-primary font-medium">
-          Browse restaurants
-        </Link>
-      </Empty>
+      <>
+        <h1 className="mb-6 text-3xl font-bold">Checkout</h1>
+        <Empty title="Your cart is empty">
+          <p>Add something from a restaurant to order it here.</p>
+          <Link href="/" className={buttonClass("primary", "md", "mt-4")}>
+            Browse restaurants
+          </Link>
+        </Empty>
+      </>
     );
   }
 
@@ -195,11 +201,11 @@ function Checkout() {
         <div>
           <Link
             href={`/r/${cart.restaurantSlug}`}
-            className="text-muted-foreground text-sm"
+            className="text-muted-foreground inline-flex min-h-11 items-center text-sm"
           >
             ← Back to {cart.restaurantName}
           </Link>
-          <h1 className="mt-2 text-3xl font-bold">Checkout</h1>
+          <h1 className="mt-1 text-3xl font-bold">Checkout</h1>
         </div>
         {closed ? (
           <Notice tone="amber">
@@ -210,15 +216,18 @@ function Checkout() {
         <Card>
           <h2 className="text-lg font-bold">Where should it go?</h2>
           {saved.data && saved.data.length > 0 ? (
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div
+              role="group"
+              aria-label="Your saved addresses"
+              className="mt-3 flex flex-wrap gap-2"
+            >
               {saved.data.map((a) => {
                 const on =
                   a.line1 === form.line1 && a.postalCode === form.postalCode;
                 return (
-                  <button
+                  <ToggleChip
                     key={a.id}
-                    type="button"
-                    aria-pressed={on}
+                    on={on}
                     onClick={() =>
                       setForm((f) => ({
                         ...f,
@@ -230,15 +239,9 @@ function Checkout() {
                         notes: a.notes ?? "",
                       }))
                     }
-                    className={cn(
-                      "h-9 rounded-full border px-4 text-sm font-semibold",
-                      on
-                        ? "border-primary bg-accent text-accent-foreground"
-                        : "hover:bg-muted",
-                    )}
                   >
                     {a.label ?? a.line1}
-                  </button>
+                  </ToggleChip>
                 );
               })}
             </div>
@@ -253,7 +256,7 @@ function Checkout() {
                 onChange={set("line1")}
               />
             </Field>
-            <Field label="Apt or unit" className="sm:col-span-2">
+            <Field label="Apt or unit" optional className="sm:col-span-2">
               <Input
                 autoComplete="address-line2"
                 value={form.line2}
@@ -283,6 +286,7 @@ function Checkout() {
             </Field>
             <Field
               label="Note for the driver"
+              optional
               hint="Gate codes, which door, where to leave it."
               className="sm:col-span-6"
             >
@@ -311,7 +315,7 @@ function Checkout() {
                 onChange={set("name")}
               />
             </Field>
-            <Field label="Phone" hint="Only your driver sees this.">
+            <Field label="Phone" hint="So your driver can reach you.">
               <Input
                 required
                 minLength={7}
@@ -329,31 +333,29 @@ function Checkout() {
           <p className="text-muted-foreground mt-1 text-sm">
             The whole tip goes to your driver, who sees it before accepting.
           </p>
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div
+            role="group"
+            aria-label="Tip"
+            className="mt-4 grid grid-cols-4 gap-2 sm:flex"
+          >
             {([...TIP_PERCENTS, "other"] as Tip[]).map((t) => (
-              <button
+              <ToggleChip
                 key={t}
-                type="button"
-                aria-pressed={tip === t}
+                on={tip === t}
+                className="h-14 rounded-lg px-2 leading-tight sm:min-w-24 sm:px-4"
                 onClick={() => setTip(t)}
-                className={cn(
-                  "h-12 min-w-20 rounded-lg border px-4 text-sm leading-tight font-semibold",
-                  tip === t
-                    ? "border-primary bg-accent text-accent-foreground"
-                    : "hover:bg-muted",
-                )}
               >
                 {t === "other" ? (
                   "Other"
                 ) : (
-                  <>
+                  <span>
                     {t}%
-                    <span className="text-muted-foreground block text-xs font-normal">
+                    <span className="block text-xs font-normal">
                       {formatCents(tipForPercent(subtotalCents, t))}
                     </span>
-                  </>
+                  </span>
                 )}
-              </button>
+              </ToggleChip>
             ))}
           </div>
           {tip === "other" ? (
@@ -386,7 +388,9 @@ function Checkout() {
 
       <aside className="lg:sticky lg:top-20 lg:self-start">
         <Card>
-          <h2 className="text-lg font-bold">{cart.restaurantName}</h2>
+          <h2 className="text-lg font-bold">
+            Your order from {cart.restaurantName}
+          </h2>
           <ul className="mt-3 flex flex-col gap-2 text-sm">
             {cart.lines.map((l) => (
               <li key={l.key} className="flex justify-between gap-3">
@@ -436,35 +440,55 @@ function Checkout() {
                   </div>
                 ))}
                 <div className="mt-1 flex justify-between border-t pt-2 text-base font-bold">
-                  <dt>Total, at most</dt>
+                  <dt>Most you’ll pay</dt>
                   <dd className="tabular-nums">
                     {formatCents(totals.totalCents)}
                   </dd>
                 </div>
               </dl>
-              <p className="text-muted-foreground mt-2 text-xs">
-                This is the most you can pay, and it never goes up. Your card is
-                only charged when the food arrives. Delivery then costs exactly
-                what your driver earned, so about {formatCents(backCents)} of
-                the delivery price should come off. OpenDash keeps nothing: the
-                only fee is what the card company charges.
+              <p className="mt-2 text-sm">
+                You’re charged when the food arrives, and never more than this.
               </p>
+              <details className="mt-2 text-sm">
+                <summary className="text-primary cursor-pointer py-1 font-medium">
+                  How this works
+                </summary>
+                <div className="text-muted-foreground mt-1 flex flex-col gap-2">
+                  <p>
+                    The delivery price is set now, with room for a slow trip.
+                    When the food arrives, delivery costs exactly what your
+                    driver earned.
+                    {backCents > 0
+                      ? ` Usually that is about ${formatCents(backCents)} less.`
+                      : ""}
+                  </p>
+                  <p>
+                    {totals.serviceFeeCents > 0
+                      ? "The OpenDash fee pays for running the service."
+                      : "OpenDash keeps nothing."}
+                    {totals.processingFeeCents > 0
+                      ? " The card processing fee goes to the card company."
+                      : ""}
+                  </p>
+                </div>
+              </details>
             </>
           ) : (
-            <p className="text-muted-foreground mt-4 border-t pt-3 text-sm">
+            <p role="status" className="mt-4 border-t pt-3 text-sm">
               {undeliverable
                 ? "Change the address to see your total."
                 : q
                   ? "Enter a tip to see your total."
-                  : quote.error
-                    ? "We couldn’t work out the delivery price."
+                  : quote.error || quote.fetchStatus === "paused"
+                    ? "We couldn’t work out the delivery price, so you can’t order yet."
                     : "Working out the delivery price…"}
             </p>
           )}
-          {quote.error && !q ? (
+          {(quote.error ?? quote.fetchStatus === "paused") && !q ? (
             <Button
               variant="ghost"
               className="mt-3 w-full"
+              disabled={quote.fetchStatus === "fetching"}
               onClick={() => void quote.refetch()}
             >
               Try again
@@ -478,7 +502,7 @@ function Checkout() {
               <Notice tone="red">
                 {errorText(place.error)}
                 {place.error.data?.priceChanged && totals
-                  ? ` It is now ${formatCents(totals.totalCents)} at most. Press the button again if that’s fine.`
+                  ? ` The most you’ll pay is now ${formatCents(totals.totalCents)}. Press the button again if that’s fine.`
                   : ""}
               </Notice>
             ) : null}

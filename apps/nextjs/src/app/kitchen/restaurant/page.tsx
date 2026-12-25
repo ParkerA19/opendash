@@ -7,9 +7,11 @@ import type { RouterOutputs } from "@opendash/api";
 import { errorText } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
+import { Waiting } from "~/components/load";
 import {
   Button,
   Card,
+  Confirm,
   Field,
   Input,
   Notice,
@@ -91,11 +93,12 @@ function Details({ profile }: { profile: Profile }) {
               onChange={set("name")}
             />
           </Field>
-          <Field label="Kind of food">
+          <Field label="Kind of food" optional>
             <Input value={f.cuisine} onChange={set("cuisine")} />
           </Field>
           <Field
             label="Short description"
+            optional
             hint="One or two lines shown on your page."
             className="sm:col-span-2"
           >
@@ -105,7 +108,11 @@ function Details({ profile }: { profile: Profile }) {
               onChange={set("description")}
             />
           </Field>
-          <Field label="Phone">
+          <Field
+            label="Phone"
+            optional
+            hint="Customers see it, for questions about their food."
+          >
             <Input type="tel" value={f.phone} onChange={set("phone")} />
           </Field>
           <Field
@@ -142,7 +149,7 @@ function Details({ profile }: { profile: Profile }) {
               onChange={set("line1")}
             />
           </Field>
-          <Field label="Suite or floor" className="sm:col-span-2">
+          <Field label="Suite or floor" optional className="sm:col-span-2">
             <Input value={f.line2} onChange={set("line2")} />
           </Field>
           <Field label="City" className="sm:col-span-3">
@@ -181,21 +188,23 @@ function Details({ profile }: { profile: Profile }) {
             return (
               <li
                 key={day}
-                className="flex flex-wrap items-center gap-3 py-2.5"
+                className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 py-2"
               >
-                <span className="w-28 text-sm font-medium">{day}</span>
+                <span className="w-28 text-sm font-medium max-sm:flex-1">
+                  {day}
+                </span>
                 <Switch
                   label={`Open on ${day}`}
                   checked={!!h}
                   onChange={(on) => setDay(on ? ["11:00", "21:00"] : null)}
                 />
                 {h ? (
-                  <span className="flex items-center gap-2 text-sm">
+                  <span className="flex items-center gap-2 text-sm max-sm:w-full">
                     <Input
                       type="time"
                       required
                       aria-label={`${day} opens`}
-                      className="w-32"
+                      className="w-32 max-sm:w-34"
                       value={h[0]}
                       onChange={(e) => setDay([e.target.value, h[1]])}
                     />
@@ -204,7 +213,7 @@ function Details({ profile }: { profile: Profile }) {
                       type="time"
                       required
                       aria-label={`${day} closes`}
-                      className="w-32"
+                      className="w-32 max-sm:w-34"
                       value={h[1]}
                       onChange={(e) => setDay([h[0], e.target.value])}
                     />
@@ -248,7 +257,15 @@ function Staff({ profile }: { profile: Profile }) {
     }),
   );
   const remove = useMutation(
-    trpc.kitchen.removeStaff.mutationOptions({ onSuccess: refresh }),
+    trpc.kitchen.removeStaff.mutationOptions({
+      onSuccess: async () => {
+        await refresh();
+        setRemoving(null);
+      },
+    }),
+  );
+  const [removing, setRemoving] = useState<Profile["staff"][number] | null>(
+    null,
   );
   return (
     <Card>
@@ -266,21 +283,18 @@ function Staff({ profile }: { profile: Profile }) {
                 {s.isMe ? " (you)" : ""}
               </p>
               <p className="text-muted-foreground">
+                {s.role === "owner" ? "Owner, " : ""}
                 {s.email}
-                {s.role === "owner" ? " · Owner" : ""}
               </p>
             </div>
             {!s.canRemove ? null : (
               <Button
                 variant="danger"
                 size="sm"
-                disabled={remove.isPending}
+                aria-label={`Remove ${s.name || s.email}`}
                 onClick={() => {
-                  if (window.confirm(`Remove ${s.name || s.email}?`))
-                    remove.mutate({
-                      restaurantId: profile.id,
-                      userId: s.userId,
-                    });
+                  remove.reset();
+                  setRemoving(s);
                 }}
               >
                 Remove
@@ -316,10 +330,36 @@ function Staff({ profile }: { profile: Profile }) {
           Send invite
         </Button>
       </form>
-      {(invite.error ?? remove.error) ? (
+      <p role="status" className="mt-2 text-sm empty:hidden">
+        {invite.isSuccess
+          ? `${invite.variables.email} is invited. Tell them to sign in with that address.`
+          : ""}
+      </p>
+      {invite.error ? (
         <div className="mt-3">
-          <Notice tone="red">{errorText(invite.error ?? remove.error)}</Notice>
+          <Notice tone="red">{errorText(invite.error)}</Notice>
         </div>
+      ) : null}
+      {removing ? (
+        <Confirm
+          title={`Remove ${removing.name || removing.email}?`}
+          confirm="Remove from restaurant"
+          keep="Keep them"
+          pending={remove.isPending}
+          error={remove.error}
+          onConfirm={() =>
+            remove.mutate({
+              restaurantId: profile.id,
+              userId: removing.userId,
+            })
+          }
+          onClose={() => setRemoving(null)}
+        >
+          <p>
+            They can no longer see orders or change the menu. You can invite
+            them again later.
+          </p>
+        </Confirm>
       ) : null}
     </Card>
   );
@@ -329,11 +369,7 @@ function Restaurant({ restaurantId }: { restaurantId: string }) {
   const trpc = useTRPC();
   const profile = useQuery(trpc.kitchen.profile.queryOptions({ restaurantId }));
   if (!profile.data) {
-    return (
-      <p className="text-muted-foreground text-sm">
-        {profile.error ? "Your restaurant could not be loaded." : "Loading…"}
-      </p>
-    );
+    return <Waiting query={profile} what="your restaurant" />;
   }
   return (
     <div className="flex flex-col gap-6">

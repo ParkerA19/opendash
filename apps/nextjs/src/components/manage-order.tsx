@@ -55,7 +55,7 @@ export function ManageOrder({
   );
   const pickedUp = order.status === "picked_up";
   const driver = order.delivery?.courierName ?? "The driver";
-  const error = assign.error ?? cancel.error ?? delivered.error ?? fail.error;
+  const stopError = cancel.error ?? fail.error;
   const stops = [
     { ...order.pickup, letter: "R" },
     { ...order.dropoff, letter: "H" },
@@ -87,10 +87,9 @@ export function ManageOrder({
     <Modal title={`Order #${order.number}`} onClose={onClose}>
       <div className="flex flex-col gap-6">
         <p className="text-muted-foreground text-sm">
-          {order.restaurantName} to {order.customerName} ·{" "}
+          {order.restaurantName} to {order.customerName},{" "}
           {formatCents(order.totalCents)}
         </p>
-        {error ? <Notice tone="red">{errorText(error)}</Notice> : null}
         {stops.length === 2 ? (
           <TripMap
             stops={stops}
@@ -134,8 +133,18 @@ export function ManageOrder({
                 ))}
               </select>
             </Field>
+            {setup.isError ? (
+              <Notice tone="red">
+                The list of drivers couldn’t be loaded. {errorText(setup.error)}
+              </Notice>
+            ) : setup.data && free.length === 0 ? (
+              <p className="text-sm">No driver is free right now.</p>
+            ) : null}
+            {assign.error ? (
+              <Notice tone="red">{errorText(assign.error)}</Notice>
+            ) : null}
             <Button type="submit" disabled={assign.isPending || !courier}>
-              Assign
+              Assign driver
             </Button>
           </form>
         ) : null}
@@ -168,7 +177,11 @@ export function ManageOrder({
           }}
         >
           <Field
-            label={pickedUp ? "The food won’t arrive" : "Cancel and refund"}
+            label={
+              pickedUp
+                ? "The food won’t arrive? Say why"
+                : "Cancel this order? Say why"
+            }
             hint={
               pickedUp
                 ? "The customer is refunded in full and sees this reason. OpenDash still pays the driver for the trip and the restaurant for the food."
@@ -180,9 +193,11 @@ export function ManageOrder({
               minLength={2}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="Reason"
             />
           </Field>
+          {stopError ? (
+            <Notice tone="red">{errorText(stopError)}</Notice>
+          ) : null}
           <Button
             type="submit"
             variant="danger"

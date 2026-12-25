@@ -5,23 +5,19 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
-import {
-  errorText,
-  formatCents,
-  ORDER_STATUS_LABEL,
-} from "@opendash/validators";
+import { formatCents, ORDER_STATUS_LABEL } from "@opendash/validators";
 
-import { AdminTabs } from "~/components/admin-tabs";
-import { Gate, Page } from "~/components/header";
+import { AdminPage } from "~/components/admin-page";
+import { formatDateTime } from "~/components/format";
+import { Waiting } from "~/components/load";
 import { OrderStatusChip } from "~/components/order-status";
 import {
   Button,
-  dateTimeOf,
   Empty,
   Field,
   Input,
   inputClass,
-  Notice,
+  TableBox,
 } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
@@ -158,10 +154,8 @@ function AllOrders() {
       </div>
 
       <div className="mt-6">
-        {q.error ? (
-          <Notice tone="red">{errorText(q.error)}</Notice>
-        ) : !data ? (
-          <p className="text-muted-foreground text-sm">Loading orders…</p>
+        {!data || q.isError ? (
+          <Waiting query={q} what="the orders" />
         ) : (
           <>
             <p className="text-muted-foreground mb-3 text-sm" role="status">
@@ -175,7 +169,7 @@ function AllOrders() {
                   : "Orders appear here the moment a customer pays."}
               </Empty>
             ) : (
-              <div className="overflow-x-auto rounded-xl border">
+              <TableBox label="Orders">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-muted text-muted-foreground text-xs">
                     <tr>
@@ -210,10 +204,12 @@ function AllOrders() {
                           </Link>
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
-                          {dateTimeOf(o.placedAt)}
+                          {formatDateTime(o.placedAt)}
                         </td>
-                        <td className="px-4 py-3">{o.customerName}</td>
-                        <td className="px-4 py-3">{o.restaurantName}</td>
+                        <td className="min-w-32 px-4 py-3">{o.customerName}</td>
+                        <td className="min-w-36 px-4 py-3">
+                          {o.restaurantName}
+                        </td>
                         <td className="px-4 py-3">
                           {o.driverName ?? (
                             <span className="text-muted-foreground">None</span>
@@ -229,7 +225,7 @@ function AllOrders() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableBox>
             )}
             {data.pages > 1 ? (
               <nav
@@ -261,14 +257,10 @@ function AllOrders() {
 
 export default function AdminOrdersPage() {
   return (
-    <Page>
-      <Gate need="admin">
-        <h1 className="mb-4 text-3xl font-bold">Operator</h1>
-        <AdminTabs />
-        <Suspense>
-          <AllOrders />
-        </Suspense>
-      </Gate>
-    </Page>
+    <AdminPage title="All orders">
+      <Suspense>
+        <AllOrders />
+      </Suspense>
+    </AdminPage>
   );
 }

@@ -9,9 +9,11 @@ import { errorText } from "@opendash/validators";
 
 import { setExperience } from "~/components/experience";
 import { Gate, Page } from "~/components/header";
+import { Waiting } from "~/components/load";
 import {
   Button,
   Card,
+  Confirm,
   Field,
   Input,
   Modal,
@@ -52,7 +54,7 @@ function Profile({ me }: { me: Me }) {
             onChange={(e) => setName(e.target.value)}
           />
         </Field>
-        <Field label="Phone" hint="Only your driver sees this.">
+        <Field label="Phone" optional hint="So your driver can reach you.">
           <Input
             type="tel"
             minLength={7}
@@ -134,10 +136,11 @@ function AddressForm({
           });
         }}
       >
-        <Field label="Name for this address" className="sm:col-span-6">
+        <Field label="Name for this address" optional className="sm:col-span-6">
           <Input
             maxLength={30}
             placeholder="Home"
+            data-autofocus
             value={f.label}
             onChange={set("label")}
           />
@@ -146,20 +149,32 @@ function AddressForm({
           <Input
             required
             minLength={3}
+            autoComplete="address-line1"
             value={f.line1}
             onChange={set("line1")}
           />
         </Field>
-        <Field label="Apt or unit" className="sm:col-span-2">
-          <Input value={f.line2} onChange={set("line2")} />
+        <Field label="Apt or unit" optional className="sm:col-span-2">
+          <Input
+            autoComplete="address-line2"
+            value={f.line2}
+            onChange={set("line2")}
+          />
         </Field>
         <Field label="City" className="sm:col-span-3">
-          <Input required minLength={2} value={f.city} onChange={set("city")} />
+          <Input
+            required
+            minLength={2}
+            autoComplete="address-level2"
+            value={f.city}
+            onChange={set("city")}
+          />
         </Field>
         <Field label="State" className="sm:col-span-1">
           <Input
             required
             minLength={2}
+            autoComplete="address-level1"
             value={f.state}
             onChange={set("state")}
           />
@@ -167,7 +182,7 @@ function AddressForm({
         <Field label="ZIP" className="sm:col-span-2">
           <ZipInput value={f.postalCode} onChange={set("postalCode")} />
         </Field>
-        <Field label="Note for the driver" className="sm:col-span-6">
+        <Field label="Note for the driver" optional className="sm:col-span-6">
           <Input maxLength={240} value={f.notes} onChange={set("notes")} />
         </Field>
         {save.error ? (
@@ -194,10 +209,13 @@ function Addresses() {
   const list = useQuery(trpc.me.addresses.queryOptions());
   const remove = useMutation(
     trpc.me.deleteAddress.mutationOptions({
-      onSuccess: () =>
-        queryClient.invalidateQueries({ queryKey: trpc.me.pathKey() }),
+      onSuccess: async () => {
+        await queryClient.invalidateQueries({ queryKey: trpc.me.pathKey() });
+        setRemoving(null);
+      },
     }),
   );
+  const [removing, setRemoving] = useState<Address | null>(null);
   const [editing, setEditing] = useState<Address | "new" | null>(null);
   return (
     <Card>
@@ -207,15 +225,22 @@ function Addresses() {
           Add address
         </Button>
       </div>
-      {list.data?.length === 0 ? (
+      {!list.data ? (
+        <div className="mt-3">
+          <Waiting query={list} what="your addresses" />
+        </div>
+      ) : list.data.length === 0 ? (
         <p className="text-muted-foreground mt-3 text-sm">
           Addresses you deliver to are saved here for next time.
         </p>
       ) : (
         <ul className="mt-2 flex flex-col divide-y">
-          {list.data?.map((a) => (
-            <li key={a.id} className="flex items-center gap-3 py-3 text-sm">
-              <div className="flex-1">
+          {list.data.map((a) => (
+            <li
+              key={a.id}
+              className="flex flex-wrap items-center justify-end gap-x-1 py-3 text-sm"
+            >
+              <div className="min-w-56 flex-1">
                 <p className="font-semibold">{a.label ?? a.line1}</p>
                 <p className="text-muted-foreground">
                   {[a.line1, a.line2, a.city, `${a.state} ${a.postalCode}`]
@@ -228,20 +253,27 @@ function Addresses() {
                   </p>
                 ) : null}
               </div>
-              <Button variant="quiet" size="sm" onClick={() => setEditing(a)}>
-                Edit
-              </Button>
-              <Button
-                variant="quiet"
-                size="sm"
-                disabled={remove.isPending}
-                onClick={() => {
-                  if (window.confirm(`Remove ${a.label ?? a.line1}?`))
-                    remove.mutate({ id: a.id });
-                }}
-              >
-                Remove
-              </Button>
+              <div className="flex gap-1">
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  aria-label={`Edit ${a.label ?? a.line1}`}
+                  onClick={() => setEditing(a)}
+                >
+                  Edit
+                </Button>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  aria-label={`Remove ${a.label ?? a.line1}`}
+                  onClick={() => {
+                    remove.reset();
+                    setRemoving(a);
+                  }}
+                >
+                  Remove
+                </Button>
+              </div>
             </li>
           ))}
         </ul>
@@ -251,6 +283,22 @@ function Addresses() {
           address={editing === "new" ? null : editing}
           onDone={() => setEditing(null)}
         />
+      ) : null}
+      {removing ? (
+        <Confirm
+          title={`Remove ${removing.label ?? removing.line1}?`}
+          confirm="Remove address"
+          keep="Keep address"
+          pending={remove.isPending}
+          error={remove.error}
+          onConfirm={() => remove.mutate({ id: removing.id })}
+          onClose={() => setRemoving(null)}
+        >
+          <p>
+            Checkout won’t offer it any more. Past orders are not affected, and
+            you can add it again later.
+          </p>
+        </Confirm>
       ) : null}
     </Card>
   );
@@ -269,6 +317,7 @@ function DeleteAccount() {
       },
     }),
   );
+  const [asking, setAsking] = useState(false);
   return (
     <Card>
       <h2 className="text-lg font-bold">Delete your account</h2>
@@ -277,26 +326,32 @@ function DeleteAccount() {
         stay in the restaurant’s and driver’s records without your details. This
         cannot be undone.
       </p>
-      {remove.error ? (
-        <div className="mt-3">
-          <Notice tone="red">{errorText(remove.error)}</Notice>
-        </div>
-      ) : null}
       <Button
         variant="danger"
         className="mt-4"
-        disabled={remove.isPending}
         onClick={() => {
-          if (
-            window.confirm(
-              "Delete your account for good? This cannot be undone.",
-            )
-          )
-            remove.mutate();
+          remove.reset();
+          setAsking(true);
         }}
       >
         Delete account
       </Button>
+      {asking ? (
+        <Confirm
+          title="Delete your account for good?"
+          confirm="Delete my account"
+          keep="Keep my account"
+          pending={remove.isPending}
+          error={remove.error}
+          onConfirm={() => remove.mutate()}
+          onClose={() => setAsking(false)}
+        >
+          <p>
+            Your details and saved addresses are removed and you are signed out.
+            This can’t be undone.
+          </p>
+        </Confirm>
+      ) : null}
     </Card>
   );
 }

@@ -37,14 +37,20 @@ const SITE = "OpenDash";
 /** Every title asked for right now. The newest one is shown. */
 let titles: { text: string }[] = [];
 let watch: MutationObserver | null = null;
+/** The page's own title, to put back, and the last one written over it. */
+let own = SITE;
+let written: string | null = null;
 
 function applyTitle() {
+  // Anything not written here is the title of the page itself.
+  if (document.title !== written) own = document.title;
   const top = titles.at(-1);
-  const text = top ? `${top.text} · ${SITE}` : SITE;
+  written = top ? `${top.text} · ${SITE}` : null;
+  const text = written ?? own;
   if (document.title !== text) document.title = text;
 }
 
-/** Names the browser tab while `title` is set, then puts "OpenDash" back. */
+/** Names the browser tab while `title` is set, then puts the page's back. */
 export function useTabTitle(title: string | null) {
   useEffect(() => {
     if (!title) return;

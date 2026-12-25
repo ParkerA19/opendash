@@ -13,44 +13,56 @@ import {
   MORE_MINUTES,
 } from "@opendash/validators";
 
+import { formatTime, waited } from "~/components/format";
 import { Gate, Page } from "~/components/header";
 import { SoundControl, useKitchenBoard } from "~/components/kitchen-alerts";
+import { ConnectionLost, Waiting } from "~/components/load";
 import {
   Button,
-  buttonClass,
   Chip,
+  ChoiceRow,
   Field,
   Input,
-  minutesSince,
   Modal,
   Notice,
   Switch,
-  timeOf,
+  ToggleChip,
 } from "~/components/ui";
 import { useMyRestaurant } from "~/components/use-restaurant";
 import { useTRPC } from "~/trpc/react";
 
 type BoardOrder = RouterOutputs["kitchen"]["board"]["orders"][number];
 
+/** The ticket itself, big enough to read from across the counter. */
 function Items({ order }: { order: BoardOrder }) {
   return (
-    <ul className="mt-3 flex flex-col gap-1.5 text-sm">
-      {order.items.map((i) => (
-        <li key={i.id}>
-          <span className="font-semibold">{i.quantity} ×</span> {i.name}
-          {i.options.length > 0 ? (
-            <span className="text-muted-foreground block pl-6 text-xs">
-              {i.options.join(", ")}
-            </span>
-          ) : null}
-        </li>
-      ))}
+    <>
       {order.note ? (
-        <li className="bg-warn text-warn-foreground mt-1 rounded-md px-2 py-1 text-xs">
-          Note: {order.note}
-        </li>
+        <div className="bg-warn text-warn-foreground mt-3 rounded-lg px-3 py-2">
+          <p className="text-sm font-bold">Customer note</p>
+          <p className="text-base font-semibold wrap-anywhere">{order.note}</p>
+        </div>
       ) : null}
-    </ul>
+      <ul className="mt-3 flex flex-col divide-y border-y">
+        {order.items.map((i) => (
+          <li key={i.id} className="flex gap-3 py-2.5">
+            <span className="min-w-8 text-xl leading-7 font-bold tabular-nums">
+              {i.quantity} ×
+            </span>
+            <div className="min-w-0">
+              <p className="text-xl leading-7 font-bold">{i.name}</p>
+              {i.options.length > 0 ? (
+                <ul className="text-base">
+                  {i.options.map((o, n) => (
+                    <li key={n}>{o}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -64,7 +76,7 @@ function CourierLine({
   const d = order.delivery;
   if (!d) return null;
   return (
-    <p className="text-muted-foreground mt-3 text-xs">
+    <p className="mt-3 text-sm font-medium">
       {d.courierFirstName
         ? `Driver: ${d.courierFirstName}${d.status === "picked_up" ? " has it" : d.arrivedAt ? " is here" : " is on the way"}`
         : order.status !== "accepted"
@@ -89,7 +101,11 @@ function MoreTime({
   const [open, setOpen] = useState(false);
   if (!open) {
     return (
-      <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>
+      <Button
+        variant="ghost"
+        aria-label={`Need more time for order ${order.number}`}
+        onClick={() => setOpen(true)}
+      >
         Need more time
       </Button>
     );
@@ -100,7 +116,7 @@ function MoreTime({
       aria-label={`More time for order ${order.number}`}
       className="flex w-full flex-col gap-2 rounded-lg border p-3"
     >
-      <p className="text-xs">
+      <p className="text-sm">
         How much longer? The customer
         {order.delivery?.courierFirstName
           ? ` and ${order.delivery.courierFirstName} are`
@@ -112,7 +128,6 @@ function MoreTime({
           <Button
             key={m}
             variant="ghost"
-            size="sm"
             disabled={busy}
             onClick={() => {
               onPick(m);
@@ -122,7 +137,7 @@ function MoreTime({
             +{m} min
           </Button>
         ))}
-        <Button variant="quiet" size="sm" onClick={() => setOpen(false)}>
+        <Button variant="quiet" onClick={() => setOpen(false)}>
           Never mind
         </Button>
       </div>
@@ -175,19 +190,15 @@ function CantMake({
               { label: string },
             ][]
           ).map(([key, { label }]) => (
-            <label
+            <ChoiceRow
               key={key}
-              className="has-checked:border-primary has-checked:bg-accent flex cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-sm"
+              type="radio"
+              name="reason"
+              checked={reason === key}
+              onChange={() => setReason(key)}
             >
-              <input
-                type="radio"
-                name="reason"
-                className="accent-primary size-4"
-                checked={reason === key}
-                onChange={() => setReason(key)}
-              />
               {label}
-            </label>
+            </ChoiceRow>
           ))}
         </fieldset>
         {cancel.error ? (
@@ -199,7 +210,7 @@ function CantMake({
           </Button>
           <Button
             type="submit"
-            variant="danger"
+            variant="destroy"
             disabled={!reason || cancel.isPending}
           >
             Cancel and refund
@@ -216,24 +227,40 @@ function Board({ restaurantId }: { restaurantId: string }) {
   const board = useKitchenBoard(restaurantId);
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: trpc.kitchen.board.queryKey() });
-  const [error, setError] = useState<string | null>(null);
-  const options = {
-    onSuccess: () => {
+  /** What went wrong, and on which ticket it is shown. */
+  const [error, setError] = useState<{ id: string; text: string } | null>(null);
+  const [said, setSaid] = useState("");
+  const options = (done: string) => ({
+    onSuccess: (_: unknown, { orderId }: { orderId: string }) => {
       setError(null);
+      const number = board.data?.orders.find((o) => o.id === orderId)?.number;
+      setSaid(`Order ${number ?? ""} ${done}.`);
       return refresh();
     },
-    onError: (e: unknown) => {
-      setError(errorText(e));
+    onError: (e: unknown, { orderId }: { orderId: string }) => {
+      setError({ id: orderId, text: errorText(e) });
       // Someone else may have moved the order, so show how it stands now.
       void refresh();
     },
-  };
-  const accept = useMutation(trpc.kitchen.accept.mutationOptions(options));
-  const reject = useMutation(trpc.kitchen.reject.mutationOptions(options));
-  const ready = useMutation(trpc.kitchen.markReady.mutationOptions(options));
-  const setOpen = useMutation(trpc.kitchen.setOpen.mutationOptions(options));
+  });
+  const accept = useMutation(
+    trpc.kitchen.accept.mutationOptions(options("accepted")),
+  );
+  const ready = useMutation(
+    trpc.kitchen.markReady.mutationOptions(options("marked ready")),
+  );
   const moreTime = useMutation(
-    trpc.kitchen.needMoreTime.mutationOptions(options),
+    trpc.kitchen.needMoreTime.mutationOptions(options("has more time")),
+  );
+  // This one fails inside its own dialog.
+  const reject = useMutation(
+    trpc.kitchen.reject.mutationOptions({
+      onSuccess: () => setRejecting(null),
+      onSettled: refresh,
+    }),
+  );
+  const setOpen = useMutation(
+    trpc.kitchen.setOpen.mutationOptions({ onSettled: refresh }),
   );
   const [cantMake, setCantMake] = useState<BoardOrder | null>(null);
 
@@ -241,9 +268,7 @@ function Board({ restaurantId }: { restaurantId: string }) {
   const [rejecting, setRejecting] = useState<BoardOrder | null>(null);
   const [reason, setReason] = useState("");
 
-  if (board.isLoading || !board.data) {
-    return <p className="text-muted-foreground text-sm">Loading orders…</p>;
-  }
+  if (!board.data) return <Waiting query={board} what="your orders" />;
   const { restaurant, orders } = board.data;
   const columns = [
     { title: "New", orders: orders.filter((o) => o.status === "placed") },
@@ -259,16 +284,23 @@ function Board({ restaurantId }: { restaurantId: string }) {
     },
   ];
 
+  // Always with the restaurant's own usual time, which starts out picked.
+  const minutesFor = (o: BoardOrder) => minutes[o.id] ?? restaurant.prepMinutes;
+  const choices = [...new Set([15, 25, 35, restaurant.prepMinutes])].sort(
+    (a, b) => a - b,
+  );
+
   return (
     <>
-      <div className="flex flex-wrap items-center gap-4">
-        <h1 className="flex-1 text-3xl font-bold">{restaurant.name}</h1>
+      <p aria-live="polite" className="sr-only">
+        {said}
+      </p>
+      <ConnectionLost query={board} />
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 className="mr-auto text-3xl font-bold">{restaurant.name}</h1>
         <SoundControl />
-        <Link href="/kitchen/menu" className={buttonClass("ghost")}>
-          Edit menu
-        </Link>
         {restaurant.paused ? null : (
-          <div className="flex items-center gap-3 rounded-lg border px-3 py-2">
+          <div className="border-input-border flex h-11 items-center gap-3 rounded-lg border px-3">
             <span className="text-sm font-medium">
               {!restaurant.isOpen
                 ? "Paused"
@@ -308,19 +340,22 @@ function Board({ restaurantId }: { restaurantId: string }) {
           </Notice>
         </div>
       ) : null}
-      {error ? (
+      {setOpen.error ? (
         <div className="mt-4">
-          <Notice tone="red">{error}</Notice>
+          <Notice tone="red">{errorText(setOpen.error)}</Notice>
         </div>
       ) : null}
 
       <div className="mt-6 grid gap-4 lg:grid-cols-3">
         {columns.map((col) => (
           <section key={col.title} className="bg-muted rounded-xl p-3">
-            <h2 className="flex items-center justify-between px-2 py-1 text-sm font-bold">
+            <h2 className="flex items-center justify-between px-2 py-1 text-lg font-bold">
               {col.title}
-              <span className="text-muted-foreground font-normal">
+              <span className="text-muted-foreground tabular-nums">
                 {col.orders.length}
+                <span className="sr-only">
+                  {col.orders.length === 1 ? " order" : " orders"}
+                </span>
               </span>
             </h2>
             <div className="mt-2 flex flex-col gap-3">
@@ -337,15 +372,17 @@ function Board({ restaurantId }: { restaurantId: string }) {
                   className="bg-background rounded-lg border p-4"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-bold">
-                      #{o.number} · {o.customerFirstName}
+                    <h3 className="text-lg font-bold">
+                      #{o.number} {o.customerFirstName}
                     </h3>
                     {o.status === "placed" ? (
-                      <Chip tone="amber">
-                        {minutesSince(o.placedAt)} min ago
+                      <Chip tone="amber" className="text-sm">
+                        {waited(o.placedAt)} ago
                       </Chip>
                     ) : o.status === "accepted" ? (
-                      <Chip tone="green">Due {timeOf(o.estimatedReadyAt)}</Chip>
+                      <Chip tone="green" className="text-sm">
+                        Due {formatTime(o.estimatedReadyAt)}
+                      </Chip>
                     ) : o.status === "ready" ? (
                       <Chip tone="green">Ready</Chip>
                     ) : (
@@ -353,66 +390,55 @@ function Board({ restaurantId }: { restaurantId: string }) {
                     )}
                   </div>
                   <Items order={o} />
-                  <p className="text-muted-foreground mt-2 text-xs">
+                  <p className="text-muted-foreground mt-2 text-sm">
                     Food total {formatCents(o.subtotalCents)}
                   </p>
 
                   {o.status === "placed" ? (
                     <div className="mt-3 flex flex-col gap-2">
-                      <div
-                        className="flex items-center gap-1.5"
-                        role="group"
-                        aria-label="Ready in"
-                      >
-                        <span className="text-muted-foreground mr-1 text-xs">
+                      <div role="group" aria-label="Ready in">
+                        <p aria-hidden className="text-sm font-medium">
                           Ready in
-                        </span>
-                        {[15, 25, 35].map((m) => {
-                          const picked =
-                            (minutes[o.id] ?? restaurant.prepMinutes) === m;
-                          return (
-                            <button
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap gap-2">
+                          {choices.map((m) => (
+                            <ToggleChip
                               key={m}
-                              type="button"
-                              aria-pressed={picked}
+                              on={minutesFor(o) === m}
+                              className="px-3"
                               onClick={() =>
                                 setMinutes((s) => ({ ...s, [o.id]: m }))
                               }
-                              className={
-                                picked
-                                  ? "border-primary bg-accent text-accent-foreground h-8 rounded-md border px-2.5 text-xs font-semibold"
-                                  : "hover:bg-muted h-8 rounded-md border px-2.5 text-xs font-semibold"
-                              }
                             >
                               {m} min
-                            </button>
-                          );
-                        })}
+                            </ToggleChip>
+                          ))}
+                        </div>
                       </div>
-                      <div className="flex gap-2">
-                        <Button
-                          className="flex-1"
-                          disabled={accept.isPending}
-                          onClick={() =>
-                            accept.mutate({
-                              orderId: o.id,
-                              readyInMinutes:
-                                minutes[o.id] ?? restaurant.prepMinutes,
-                            })
-                          }
-                        >
-                          Accept
-                        </Button>
-                        <Button
-                          variant="danger"
-                          onClick={() => {
-                            setReason("");
-                            setRejecting(o);
-                          }}
-                        >
-                          Reject
-                        </Button>
-                      </div>
+                      <Button
+                        size="lg"
+                        className="mt-1 w-full"
+                        disabled={accept.isPending}
+                        onClick={() =>
+                          accept.mutate({
+                            orderId: o.id,
+                            readyInMinutes: minutesFor(o),
+                          })
+                        }
+                      >
+                        Accept, ready in {minutesFor(o)} min
+                      </Button>
+                      <Button
+                        variant="danger"
+                        aria-label={`Reject order ${o.number}`}
+                        onClick={() => {
+                          setReason("");
+                          reject.reset();
+                          setRejecting(o);
+                        }}
+                      >
+                        Reject
+                      </Button>
                     </div>
                   ) : null}
                   {o.status === "accepted" ? (
@@ -422,7 +448,9 @@ function Board({ restaurantId }: { restaurantId: string }) {
                         cookAfterMatch={restaurant.cookAfterMatch}
                       />
                       <Button
+                        size="lg"
                         className="mt-3 w-full"
+                        aria-label={`Mark order ${o.number} ready`}
                         disabled={ready.isPending}
                         onClick={() => ready.mutate({ orderId: o.id })}
                       >
@@ -438,7 +466,7 @@ function Board({ restaurantId }: { restaurantId: string }) {
                         />
                         <Button
                           variant="danger"
-                          size="sm"
+                          aria-label={`Can’t make order ${o.number}`}
                           onClick={() => setCantMake(o)}
                         >
                           Can’t make this order
@@ -454,13 +482,18 @@ function Board({ restaurantId }: { restaurantId: string }) {
                   ) : null}
                   {o.status === "ready" ? (
                     <Button
-                      className="mt-2 -ml-3"
-                      variant="quiet"
-                      size="sm"
+                      className="mt-3"
+                      variant="danger"
+                      aria-label={`Can’t make order ${o.number}`}
                       onClick={() => setCantMake(o)}
                     >
                       Can’t make this order
                     </Button>
+                  ) : null}
+                  {error?.id === o.id ? (
+                    <div className="mt-3">
+                      <Notice tone="red">{error.text}</Notice>
+                    </div>
                   ) : null}
                 </article>
               ))}
@@ -486,10 +519,7 @@ function Board({ restaurantId }: { restaurantId: string }) {
             className="flex flex-col gap-4"
             onSubmit={(e) => {
               e.preventDefault();
-              reject.mutate(
-                { orderId: rejecting.id, reason },
-                { onSuccess: () => setRejecting(null) },
-              );
+              reject.mutate({ orderId: rejecting.id, reason });
             }}
           >
             <p className="text-muted-foreground text-sm">
@@ -499,19 +529,22 @@ function Board({ restaurantId }: { restaurantId: string }) {
               <Input
                 required
                 minLength={2}
-                autoFocus
+                data-autofocus
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 placeholder="Out of an ingredient, closing early…"
               />
             </Field>
+            {reject.error ? (
+              <Notice tone="red">{errorText(reject.error)}</Notice>
+            ) : null}
             <div className="flex justify-end gap-2">
               <Button variant="ghost" onClick={() => setRejecting(null)}>
                 Keep order
               </Button>
               <Button
                 type="submit"
-                variant="danger"
+                variant="destroy"
                 disabled={reject.isPending}
               >
                 Reject and refund

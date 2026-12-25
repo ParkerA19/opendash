@@ -12,9 +12,11 @@ import {
   THUMB_LABEL,
 } from "@opendash/validators";
 
+import { formatDay } from "~/components/format";
 import { Gate, Page } from "~/components/header";
+import { Waiting } from "~/components/load";
 import { ProblemChip, problemItems } from "~/components/order-problems";
-import { Card, Empty } from "~/components/ui";
+import { Card, Empty, ToggleChip } from "~/components/ui";
 import { useMyRestaurant } from "~/components/use-restaurant";
 import { useTRPC } from "~/trpc/react";
 
@@ -24,20 +26,13 @@ const PERIODS = [
   ["month", "30 days"],
 ] as const;
 
-const shortDay = (d: Date) =>
-  d.toLocaleDateString([], { month: "short", day: "numeric" });
-
 function Sales({ restaurantId }: { restaurantId: string }) {
   const trpc = useTRPC();
   const q = useQuery(trpc.kitchen.sales.queryOptions({ restaurantId }));
   const [period, setPeriod] = useState<(typeof PERIODS)[number][0]>("week");
   const s = q.data;
   if (!s) {
-    return (
-      <p className="text-muted-foreground text-sm">
-        {q.error ? "Sales could not be loaded." : "Loading sales…"}
-      </p>
-    );
+    return <Waiting query={q} what="your sales" />;
   }
   const t = s[period];
   const peak = Math.max(1, ...s.days.map((d) => d.cents));
@@ -49,40 +44,37 @@ function Sales({ restaurantId }: { restaurantId: string }) {
         You keep the full menu price. OpenDash takes no share.
       </p>
 
-      <div className="mt-6 flex gap-2">
+      <div
+        role="group"
+        aria-label="Show sales for"
+        className="mt-6 flex flex-wrap gap-2"
+      >
         {PERIODS.map(([key, label]) => (
-          <button
+          <ToggleChip
             key={key}
-            type="button"
-            aria-pressed={period === key}
+            on={period === key}
             onClick={() => setPeriod(key)}
-            className={cn(
-              "h-9 rounded-full border px-4 text-sm font-semibold",
-              period === key
-                ? "border-primary bg-accent text-accent-foreground"
-                : "hover:bg-muted",
-            )}
           >
             {label}
-          </button>
+          </ToggleChip>
         ))}
       </div>
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-3">
+      <dl className="mt-4 grid gap-4 sm:grid-cols-3">
         {[
           ["Food sales", formatCents(t.cents)],
           ["Orders", String(t.orders)],
           [
             "Average order",
-            t.orders ? formatCents(Math.round(t.cents / t.orders)) : "–",
+            t.orders ? formatCents(Math.round(t.cents / t.orders)) : "None yet",
           ],
         ].map(([label, value]) => (
           <Card key={label}>
-            <p className="text-muted-foreground text-sm">{label}</p>
-            <p className="mt-1 text-2xl font-bold tabular-nums">{value}</p>
+            <dt className="text-muted-foreground text-sm">{label}</dt>
+            <dd className="mt-1 text-2xl font-bold tabular-nums">{value}</dd>
           </Card>
         ))}
-      </div>
+      </dl>
 
       {t.refundCents > 0 || t.cancelledCents > 0 ? (
         <Card className="mt-4">
@@ -112,11 +104,16 @@ function Sales({ restaurantId }: { restaurantId: string }) {
 
       <Card className="mt-6">
         <h2 className="text-lg font-bold">Last 14 days</h2>
-        <div className="mt-4 flex h-40 items-end gap-1.5">
+        <p className="text-muted-foreground mt-1 text-sm">
+          {s.days.some((d) => d.cents > 0)
+            ? `Food sales for each day. The best day was ${formatCents(peak)}.`
+            : "No sales in the last 14 days yet."}
+        </p>
+        <div aria-hidden className="mt-4 flex h-40 items-end gap-1.5">
           {s.days.map((d) => (
             <div
               key={d.day.toISOString()}
-              title={`${shortDay(d.day)}: ${formatCents(d.cents)}, ${d.orders} orders`}
+              title={`${formatDay(d.day)}: ${formatCents(d.cents)}, ${d.orders} orders`}
               className={cn(
                 "flex-1 rounded-t",
                 d.cents > 0 ? "bg-primary" : "bg-border",
@@ -125,8 +122,11 @@ function Sales({ restaurantId }: { restaurantId: string }) {
             />
           ))}
         </div>
-        <div className="text-muted-foreground mt-2 flex justify-between text-xs">
-          <span>{s.days[0] ? shortDay(s.days[0].day) : ""}</span>
+        <div
+          aria-hidden
+          className="text-muted-foreground mt-2 flex justify-between text-xs"
+        >
+          <span>{s.days[0] ? formatDay(s.days[0].day) : ""}</span>
           <span>Today</span>
         </div>
         <table className="sr-only">
@@ -134,7 +134,7 @@ function Sales({ restaurantId }: { restaurantId: string }) {
           <tbody>
             {s.days.map((d) => (
               <tr key={d.day.toISOString()}>
-                <th scope="row">{shortDay(d.day)}</th>
+                <th scope="row">{formatDay(d.day)}</th>
                 <td>{formatCents(d.cents)}</td>
                 <td>{d.orders} orders</td>
               </tr>
@@ -155,8 +155,8 @@ function Sales({ restaurantId }: { restaurantId: string }) {
               <li key={n.id} className="py-3 text-sm">
                 <p>“{n.note}”</p>
                 <p className="text-muted-foreground mt-0.5 text-xs">
-                  {n.thumb ? THUMB_LABEL[n.thumb] : ""} · Order #{n.orderNumber}{" "}
-                  · {shortDay(n.at)}
+                  {n.thumb ? `${THUMB_LABEL[n.thumb]}, order` : "Order"} #
+                  {n.orderNumber}, {formatDay(n.at)}
                 </p>
               </li>
             ))}
@@ -200,10 +200,10 @@ function Sales({ restaurantId }: { restaurantId: string }) {
                       <span className="w-14 font-semibold">#{o.number}</span>
                       <span className="text-muted-foreground flex-1">
                         {o.placedAt
-                          ? `${shortDay(o.placedAt)} · ${o.items} ${o.items === 1 ? "item" : "items"}`
+                          ? `${formatDay(o.placedAt)}, ${o.items} ${o.items === 1 ? "item" : "items"}`
                           : ""}
                         {o.status !== "delivered"
-                          ? ` · ${ORDER_STATUS_LABEL[o.status]}`
+                          ? `, ${ORDER_STATUS_LABEL[o.status].toLowerCase()}`
                           : ""}
                       </span>
                       <span className="tabular-nums">

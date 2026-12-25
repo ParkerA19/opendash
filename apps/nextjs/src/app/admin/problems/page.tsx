@@ -12,26 +12,24 @@ import {
   PROBLEM_KIND_LABEL,
 } from "@opendash/validators";
 
-import { AdminTabs } from "~/components/admin-tabs";
-import { Gate, Page } from "~/components/header";
+import { AdminPage } from "~/components/admin-page";
+import { formatDayTime } from "~/components/format";
+import { Waiting } from "~/components/load";
 import { ProblemChip } from "~/components/order-problems";
 import {
   Button,
   Card,
+  ChoiceRow,
   Empty,
   Field,
   Input,
-  inputClass,
   Modal,
   Notice,
-  timeOf,
+  Textarea,
 } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
 type Problem = RouterOutputs["admin"]["problems"][number];
-
-const dayAndTime = (d: Date) =>
-  `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${timeOf(d)}`;
 
 /** Reads a typed amount. Null when it isn't one. */
 function toCents(text: string) {
@@ -49,20 +47,18 @@ function Reply({
   onChange: (next: string) => void;
 }) {
   return (
-    <label className="flex flex-col gap-1.5 text-sm">
-      <span className="font-medium">Reply to the customer</span>
-      <textarea
+    <Field
+      label="Reply to the customer"
+      hint="They read this on their order page."
+    >
+      <Textarea
         required
         minLength={2}
         maxLength={500}
-        className={`${inputClass} h-24 py-2`}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
-      <span className="text-muted-foreground text-xs">
-        They read this on their order page.
-      </span>
-    </label>
+    </Field>
   );
 }
 
@@ -169,24 +165,18 @@ function Answer({
                   ],
                 ] as const
               ).map(([key, label, hint]) => (
-                <label
+                <ChoiceRow
                   key={key}
-                  className="has-checked:border-primary has-checked:bg-accent flex cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-sm"
+                  type="radio"
+                  name="paidBy"
+                  checked={paidBy === key}
+                  onChange={() => setPaidBy(key)}
                 >
-                  <input
-                    type="radio"
-                    name="paidBy"
-                    className="accent-primary size-4"
-                    checked={paidBy === key}
-                    onChange={() => setPaidBy(key)}
-                  />
-                  <span>
-                    <span className="font-medium">{label}</span>
-                    <span className="text-muted-foreground block text-xs">
-                      {hint}
-                    </span>
+                  <span className="font-medium">{label}</span>
+                  <span className="text-muted-foreground block text-xs">
+                    {hint}
                   </span>
-                </label>
+                </ChoiceRow>
               ))}
               <p className="text-muted-foreground text-xs">
                 The driver always keeps their pay and tip.
@@ -251,7 +241,7 @@ function Report({
     [
       "Delivered",
       p.order.deliveredAt
-        ? `${dayAndTime(p.order.deliveredAt)}${p.order.leftAtDoor ? ", left at the door" : ""}`
+        ? `${formatDayTime(p.order.deliveredAt)}${p.order.leftAtDoor ? ", left at the door" : ""}`
         : "No",
     ],
     ["Customer paid", formatCents(p.order.totalCents)],
@@ -261,16 +251,16 @@ function Report({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-lg font-bold">
-            {PROBLEM_KIND_LABEL[p.kind]} ·{" "}
+            {PROBLEM_KIND_LABEL[p.kind]}, order{" "}
             <Link
-              href={`/orders/${p.order.id}`}
-              className="underline-offset-2 hover:underline"
+              href={`/admin/orders/${p.order.id}`}
+              className="text-primary underline"
             >
               #{p.order.number}
             </Link>
           </h3>
           <p className="text-muted-foreground text-sm">
-            Reported {dayAndTime(p.createdAt)}
+            Reported {formatDayTime(p.createdAt)}
           </p>
         </div>
         <ProblemChip problem={p} />
@@ -303,9 +293,19 @@ function Report({
       {p.status === "open" ? (
         <div className="mt-4 flex flex-wrap gap-2">
           {p.refundableCents > 0 ? (
-            <Button onClick={() => onAnswer("refund")}>Refund</Button>
+            <Button
+              variant="ghost"
+              aria-label={`Refund order ${p.order.number}`}
+              onClick={() => onAnswer("refund")}
+            >
+              Refund
+            </Button>
           ) : null}
-          <Button variant="ghost" onClick={() => onAnswer("close")}>
+          <Button
+            variant="quiet"
+            aria-label={`Close the report on order ${p.order.number} without a refund`}
+            onClick={() => onAnswer("close")}
+          >
             Close without a refund
           </Button>
         </div>
@@ -328,11 +328,7 @@ function Problems() {
     mode: "refund" | "close";
   } | null>(null);
   if (!q.data) {
-    return (
-      <p className="text-muted-foreground text-sm">
-        {q.error ? "Reports could not be loaded." : "Loading…"}
-      </p>
-    );
+    return <Waiting query={q} what="the reports" />;
   }
   const open = q.data.filter((p) => p.status === "open");
   const done = q.data.filter((p) => p.status !== "open");
@@ -383,12 +379,8 @@ function Problems() {
 
 export default function AdminProblemsPage() {
   return (
-    <Page>
-      <Gate need="admin">
-        <h1 className="mb-4 text-3xl font-bold">Operator</h1>
-        <AdminTabs />
-        <Problems />
-      </Gate>
-    </Page>
+    <AdminPage title="Problems">
+      <Problems />
+    </AdminPage>
   );
 }

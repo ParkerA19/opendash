@@ -9,14 +9,20 @@ import { cn } from "@opendash/ui";
 import { formatCents, localWeekday, MAX_QUANTITY } from "@opendash/validators";
 
 import { useCart } from "~/components/cart";
+import { FoodGlyph, foodTint } from "~/components/food-art";
+import { formatTime, usualMinutes } from "~/components/format";
 import { Page } from "~/components/header";
+import { Waiting } from "~/components/load";
 import {
   Button,
   buttonClass,
   Chip,
+  Confirm,
   Empty,
+  Field,
   Modal,
   Notice,
+  Textarea,
 } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
@@ -33,16 +39,11 @@ const DAYS = [
   "Saturday",
 ];
 
-/** "21:30" as "9:30 pm". */
-function clock(time: string) {
-  const [h = 0, m = 0] = time.split(":").map(Number);
-  const hour = h % 12 === 0 ? 12 : h % 12;
-  return `${hour}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "am" : "pm"}`;
-}
-
 function todayHours(hours: NonNullable<Restaurant["hours"]>) {
   const h = hours[localWeekday()];
-  return h ? `Open today ${clock(h[0])} to ${clock(h[1])}` : "Closed today";
+  return h
+    ? `Open today ${formatTime(h[0])} to ${formatTime(h[1])}`
+    : "Closed today";
 }
 
 function OptionPicker({
@@ -76,7 +77,7 @@ function OptionPicker({
             <fieldset key={g.id}>
               <legend className="flex w-full items-center justify-between font-semibold">
                 {g.name}
-                <span className="text-muted-foreground text-xs font-normal">
+                <span className="text-muted-foreground text-sm font-normal">
                   {g.minChoices > 0
                     ? single
                       ? "Choose 1"
@@ -95,8 +96,8 @@ function OptionPicker({
                     <label
                       key={o.id}
                       className={cn(
-                        "flex items-center gap-3 border-b py-2.5 text-sm last:border-b-0",
-                        full && "opacity-50",
+                        "flex min-h-12 items-center gap-3 border-b py-2.5 last:border-b-0",
+                        full ? "text-muted-foreground" : "cursor-pointer",
                       )}
                     >
                       <input
@@ -104,7 +105,7 @@ function OptionPicker({
                         name={g.id}
                         checked={checked}
                         disabled={full}
-                        className="accent-primary size-4"
+                        className="accent-primary size-5"
                         onChange={() =>
                           setPicked((p) => ({
                             ...p,
@@ -118,7 +119,7 @@ function OptionPicker({
                       />
                       <span className="flex-1">{o.name}</span>
                       {soldOut ? (
-                        <span className="font-semibold">Sold out</span>
+                        <Chip tone="amber">Sold out</Chip>
                       ) : o.extraCents !== 0 ? (
                         <span className="text-muted-foreground">
                           {o.extraCents > 0 ? "+" : "−"}
@@ -142,6 +143,9 @@ function OptionPicker({
   );
 }
 
+const stepClass =
+  "border-input-border hover:bg-muted size-11 rounded-lg border text-lg disabled:cursor-not-allowed disabled:opacity-40 lg:size-9 pointer-coarse:size-11";
+
 function CartPanel({ restaurant }: { restaurant: Restaurant }) {
   const { cart, setQuantity, setNote, subtotalCents } = useCart();
   const mine = cart?.restaurantId === restaurant.id ? cart : null;
@@ -162,7 +166,7 @@ function CartPanel({ restaurant }: { restaurant: Restaurant }) {
         {!mine ? (
           <p className="text-muted-foreground mt-2 text-sm">
             {cart
-              ? `Your cart has items from ${cart.restaurantName}. Adding something here starts a new cart.`
+              ? `Your cart has items from ${cart.restaurantName}. You can order from one restaurant at a time.`
               : "Add something from the menu to start an order."}
           </p>
         ) : (
@@ -177,23 +181,30 @@ function CartPanel({ restaurant }: { restaurant: Restaurant }) {
                         {l.optionNames.join(", ")}
                       </p>
                     ) : null}
-                    <div className="mt-1.5 flex items-center gap-2">
+                    <div className="mt-2 flex items-center gap-1">
                       <button
                         type="button"
-                        aria-label={`One fewer ${l.name}`}
-                        className="hover:bg-muted size-7 rounded-md border"
+                        aria-label={
+                          l.quantity === 1
+                            ? `Remove ${l.name}`
+                            : `One fewer ${l.name}`
+                        }
+                        className={stepClass}
                         onClick={() => setQuantity(l.key, l.quantity - 1)}
                       >
                         −
                       </button>
-                      <span className="w-4 text-center tabular-nums">
+                      <span
+                        role="status"
+                        className="w-8 text-center text-base font-semibold tabular-nums"
+                      >
                         {l.quantity}
                       </span>
                       <button
                         type="button"
                         aria-label={`One more ${l.name}`}
                         disabled={l.quantity >= MAX_QUANTITY}
-                        className="hover:bg-muted size-7 rounded-md border disabled:cursor-not-allowed disabled:opacity-40"
+                        className={stepClass}
                         onClick={() => setQuantity(l.key, l.quantity + 1)}
                       >
                         +
@@ -211,19 +222,22 @@ function CartPanel({ restaurant }: { restaurant: Restaurant }) {
                 </li>
               ))}
             </ul>
-            <label className="mt-2 flex flex-col gap-1.5 border-t pt-3 text-sm">
-              <span className="font-medium">Note for the kitchen</span>
-              <textarea
+            <Field
+              label="Note for the kitchen"
+              optional
+              className="border-t pt-3"
+            >
+              <Textarea
                 rows={2}
                 maxLength={240}
                 placeholder="Allergies, no onions, extra napkins"
                 value={mine.note ?? ""}
                 onChange={(e) => setNote(e.target.value)}
-                className="bg-background placeholder:text-muted-foreground/70 rounded-lg border px-3 py-2 text-sm"
               />
-            </label>
-            <dl className="mt-3 flex flex-col gap-1 border-t pt-3 text-sm">
-              <Row label="Food" value={subtotalCents} bold />
+            </Field>
+            <dl className="mt-3 flex justify-between border-t pt-3 font-semibold">
+              <dt>Food</dt>
+              <dd className="tabular-nums">{formatCents(subtotalCents)}</dd>
             </dl>
             <p className="text-muted-foreground mt-1 text-xs">
               Delivery, tip and the card fee are shown at checkout.
@@ -241,20 +255,181 @@ function CartPanel({ restaurant }: { restaurant: Restaurant }) {
   );
 }
 
-function Row({
-  label,
-  value,
-  bold,
-}: {
-  label: string;
-  value: number;
-  bold?: boolean;
-}) {
+/** On a phone the cart is below the whole menu, so this leads there. */
+function CartBar() {
+  const { count, subtotalCents } = useCart();
+  const [cartInView, setCartInView] = useState(false);
+  useEffect(() => {
+    const cart = document.getElementById("cart");
+    if (!cart) return;
+    const watch = new IntersectionObserver(([entry]) =>
+      setCartInView(entry?.isIntersecting ?? false),
+    );
+    watch.observe(cart);
+    return () => watch.disconnect();
+  }, []);
+  if (cartInView) return null;
   return (
-    <div className={cn("flex justify-between", bold && "pt-1 font-semibold")}>
-      <dt className={bold ? undefined : "text-muted-foreground"}>{label}</dt>
-      <dd className="tabular-nums">{formatCents(value)}</dd>
+    <div className="bg-background fixed inset-x-0 bottom-0 z-30 border-t p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden">
+      <a
+        href="#cart"
+        className={buttonClass("primary", "lg", "w-full justify-between")}
+      >
+        <span>View cart</span>
+        <span className="font-medium tabular-nums">
+          {count} {count === 1 ? "item" : "items"}, {formatCents(subtotalCents)}
+        </span>
+      </a>
     </div>
+  );
+}
+
+function StatusChip({ restaurant: r }: { restaurant: Restaurant }) {
+  return r.isOpen ? (
+    <Chip className="bg-background text-primary">Open</Chip>
+  ) : (
+    <Chip className="bg-foreground text-background">
+      {r.unavailable ? "Temporarily unavailable" : "Closed"}
+    </Chip>
+  );
+}
+
+/** The same facts as the card that led here, and where to find the place. */
+function RestaurantHead({ restaurant: r }: { restaurant: Restaurant }) {
+  const trpc = useTRPC();
+  const list = useQuery(trpc.restaurant.list.queryOptions());
+  const card = list.data?.find((x) => x.id === r.id);
+  return (
+    <>
+      <div
+        className={cn(
+          "relative overflow-hidden rounded-2xl p-5 sm:p-6",
+          foodTint(r.cuisine, !r.isOpen),
+        )}
+      >
+        <FoodGlyph
+          of={r.cuisine}
+          name={r.name}
+          className="absolute -right-6 -bottom-10 size-44 opacity-60 sm:right-2 sm:size-52 sm:opacity-100"
+        />
+        <div className="text-foreground relative sm:max-w-[65%]">
+          <StatusChip restaurant={r} />
+          <h1 className="mt-2 text-3xl font-bold sm:text-4xl">{r.name}</h1>
+          <p className="mt-1">{r.cuisine}</p>
+          <p className="mt-4 font-semibold">
+            {r.isOpen
+              ? `About ${usualMinutes(r.prepMinutes)} min`
+              : "Not taking orders right now"}
+          </p>
+          {r.isOpen && card ? (
+            <p className="font-semibold">
+              Delivery from {formatCents(card.deliveryFromCents)}
+            </p>
+          ) : null}
+        </div>
+      </div>
+      {r.description ? <p className="mt-4">{r.description}</p> : null}
+      <p className="text-muted-foreground mt-2 text-sm">
+        {r.line1}, {r.city}
+        {r.phone ? (
+          <>
+            {". Phone "}
+            <a href={`tel:${r.phone}`} className="underline">
+              {r.phone}
+            </a>
+          </>
+        ) : null}
+      </p>
+      {r.hours ? (
+        <details className="mt-2 text-sm">
+          <summary className="text-primary cursor-pointer py-1 font-medium">
+            {todayHours(r.hours)}
+          </summary>
+          <dl className="mt-2 grid max-w-xs grid-cols-2 gap-y-1">
+            {DAYS.map((day, i) => {
+              const h = r.hours?.[i];
+              return (
+                <div key={day} className="contents">
+                  <dt className="text-muted-foreground">{day}</dt>
+                  <dd>
+                    {h
+                      ? `${formatTime(h[0])} to ${formatTime(h[1])}`
+                      : "Closed"}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        </details>
+      ) : null}
+      {!r.isOpen || card?.tooFarFrom ? (
+        <div className="mt-4">
+          <Notice tone="amber">
+            {r.isOpen
+              ? `${r.name} doesn’t deliver to ${card?.tooFarFrom}. You can still order to an address closer by.`
+              : `${r.closedMessage ?? ""} You can still look at the menu.`}
+          </Notice>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function Dish({
+  item,
+  restaurant: r,
+  inCart,
+  onPick,
+}: {
+  item: Item;
+  restaurant: Restaurant;
+  inCart: number;
+  onPick: () => void;
+}) {
+  const choose = item.optionGroups.length > 0;
+  return (
+    <li className="flex gap-4 rounded-xl border p-4">
+      <span
+        className={cn(
+          "flex size-16 shrink-0 items-center justify-center rounded-lg",
+          foodTint(r.cuisine, !item.isAvailable),
+        )}
+      >
+        <FoodGlyph of={item.name} className="size-10" />
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <h3 className="leading-snug font-semibold">{item.name}</h3>
+        {item.description ? (
+          <p className="text-muted-foreground mt-0.5 text-sm">
+            {item.description}
+          </p>
+        ) : null}
+        <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-3">
+          <span className="font-display text-lg font-bold tabular-nums">
+            {formatCents(item.priceCents)}
+          </span>
+          {!item.isAvailable ? (
+            <Chip tone="amber">Sold out</Chip>
+          ) : r.isOpen ? (
+            <span className="flex items-center gap-2">
+              {inCart > 0 ? <Chip tone="green">{inCart} in cart</Chip> : null}
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={
+                  choose
+                    ? `Choose options for ${item.name}`
+                    : `Add ${item.name}`
+                }
+                onClick={onPick}
+              >
+                {choose ? "Choose" : "Add"}
+              </Button>
+            </span>
+          ) : null}
+        </div>
+      </div>
+    </li>
   );
 }
 
@@ -263,10 +438,23 @@ export default function RestaurantPage(props: {
 }) {
   const { slug } = use(props.params);
   const trpc = useTRPC();
-  const q = useQuery(trpc.restaurant.bySlug.queryOptions({ slug }));
-  const { add } = useCart();
+  const q = useQuery(
+    trpc.restaurant.bySlug.queryOptions(
+      { slug },
+      { retry: (count, e) => e.data?.code !== "NOT_FOUND" && count < 3 },
+    ),
+  );
+  const { cart, add } = useCart();
   const [picking, setPicking] = useState<Item | null>(null);
+  /** A dish that would replace a cart from somewhere else. */
+  const [asking, setAsking] = useState<Item | null>(null);
+  const [said, setSaid] = useState("");
   const r = q.data;
+  const mine = r && cart?.restaurantId === r.id ? cart : null;
+  const inCart = (item: Item) =>
+    (mine?.lines ?? [])
+      .filter((l) => l.menuItemId === item.id)
+      .reduce((sum, l) => sum + l.quantity, 0);
 
   function addItem(item: Item, optionIds: string[]) {
     if (!r) return;
@@ -284,120 +472,90 @@ export default function RestaurantPage(props: {
         optionNames: options.map((o) => o.name),
       },
     );
+    setSaid(`Added ${item.name}. ${inCart(item) + 1} in your cart.`);
     setPicking(null);
   }
+  const start = (item: Item) =>
+    item.optionGroups.length > 0 ? setPicking(item) : addItem(item, []);
 
-  return (
-    <Page>
-      {q.isLoading ? (
-        <p className="text-muted-foreground text-sm">Loading menu…</p>
-      ) : !r ? (
-        <Empty title="We couldn’t find that restaurant">
-          <Link href="/" className="text-primary font-medium">
-            See all restaurants
-          </Link>
-        </Empty>
-      ) : (
-        <div className="grid gap-8 lg:grid-cols-[1fr_340px]">
-          <div>
-            <Link href="/" className="text-muted-foreground text-sm">
-              ← All restaurants
+  if (!r) {
+    return (
+      <Page>
+        {q.error?.data?.code === "NOT_FOUND" ? (
+          <Empty title="We couldn’t find that restaurant">
+            <p>It may have left OpenDash, or the link is wrong.</p>
+            <Link href="/" className={buttonClass("primary", "md", "mt-4")}>
+              See all restaurants
             </Link>
-            <div className="mt-2 flex flex-wrap items-center gap-3">
-              <h1 className="text-3xl font-bold">{r.name}</h1>
-              {r.isOpen ? (
-                <Chip tone="green">Open</Chip>
-              ) : r.unavailable ? (
-                <Chip tone="amber">Temporarily unavailable</Chip>
-              ) : (
-                <Chip>Closed</Chip>
-              )}
+          </Empty>
+        ) : (
+          <Waiting query={q} what="the menu" />
+        )}
+      </Page>
+    );
+  }
+  return (
+    <Page className={mine ? "pb-28 lg:pb-8" : undefined}>
+      <p aria-live="polite" className="sr-only">
+        {said}
+      </p>
+      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div>
+          <Link
+            href="/"
+            className="text-muted-foreground inline-flex min-h-11 items-center text-sm"
+          >
+            ← All restaurants
+          </Link>
+          <RestaurantHead restaurant={r} />
+          {r.categories.length === 0 ? (
+            <div className="mt-8">
+              <Empty title="The menu is empty right now">
+                Check back later, or pick another restaurant.
+              </Empty>
             </div>
-            <p className="text-muted-foreground mt-1 text-sm">
-              {r.cuisine} · {r.line1}, {r.city}
-              {r.phone ? ` · ${r.phone}` : ""}
-            </p>
-            {r.description ? <p className="mt-3">{r.description}</p> : null}
-            {r.hours ? (
-              <details className="mt-3 text-sm">
-                <summary className="text-primary cursor-pointer font-medium">
-                  {todayHours(r.hours)}
-                </summary>
-                <dl className="mt-2 grid max-w-xs grid-cols-2 gap-y-1">
-                  {DAYS.map((day, i) => {
-                    const h = r.hours?.[i];
-                    return (
-                      <div key={day} className="contents">
-                        <dt className="text-muted-foreground">{day}</dt>
-                        <dd>
-                          {h ? `${clock(h[0])} to ${clock(h[1])}` : "Closed"}
-                        </dd>
-                      </div>
-                    );
-                  })}
-                </dl>
-              </details>
-            ) : null}
-            {!r.isOpen ? (
-              <div className="mt-4">
-                <Notice tone="amber">
-                  {r.closedMessage} You can still look at the menu.
-                </Notice>
-              </div>
-            ) : null}
-
-            {r.categories.map((c) => (
-              <section key={c.id} className="mt-8">
-                <h2 className="text-xl font-bold">{c.name}</h2>
-                <ul className="mt-3 grid gap-3 sm:grid-cols-2">
-                  {c.items.map((item) => (
-                    <li
-                      key={item.id}
-                      className={cn(
-                        "flex flex-col rounded-xl border p-4",
-                        !item.isAvailable && "bg-muted",
-                      )}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <h3 className="font-semibold">{item.name}</h3>
-                        <span className="tabular-nums">
-                          {formatCents(item.priceCents)}
-                        </span>
-                      </div>
-                      {item.description ? (
-                        <p className="text-muted-foreground mt-1 text-sm">
-                          {item.description}
-                        </p>
-                      ) : null}
-                      <div className="mt-auto pt-3">
-                        {!item.isAvailable ? (
-                          <Chip tone="amber">Sold out</Chip>
-                        ) : (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={!r.isOpen}
-                            onClick={() =>
-                              item.optionGroups.length > 0
-                                ? setPicking(item)
-                                : addItem(item, [])
-                            }
-                          >
-                            {item.optionGroups.length > 0
-                              ? "Choose options"
-                              : "Add"}
-                          </Button>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ))}
-          </div>
-          <CartPanel restaurant={r} />
+          ) : null}
+          {r.categories.map((c) => (
+            <section key={c.id} className="mt-8">
+              <h2 className="text-xl font-bold">{c.name}</h2>
+              <ul className="mt-3 grid gap-3 sm:grid-cols-2">
+                {c.items.map((item) => (
+                  <Dish
+                    key={item.id}
+                    item={item}
+                    restaurant={r}
+                    inCart={inCart(item)}
+                    onPick={() =>
+                      cart && !mine ? setAsking(item) : start(item)
+                    }
+                  />
+                ))}
+              </ul>
+            </section>
+          ))}
         </div>
-      )}
+        <CartPanel restaurant={r} />
+      </div>
+      {mine ? <CartBar /> : null}
+      {asking && cart ? (
+        <Confirm
+          title="Start a new cart?"
+          confirm="Start a new cart"
+          keep={`Keep my ${cart.restaurantName} cart`}
+          danger={false}
+          onConfirm={() => {
+            setAsking(null);
+            start(asking);
+          }}
+          onClose={() => setAsking(null)}
+        >
+          <p>
+            Your cart has food from {cart.restaurantName}, and an order can only
+            come from one restaurant. Adding {asking.name} from {r.name} empties
+            it.
+          </p>
+        </Confirm>
+      ) : null}
       {picking ? (
         <OptionPicker
           item={picking}

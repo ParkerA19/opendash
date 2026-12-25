@@ -110,7 +110,7 @@ export function SoundControl() {
   return (
     <div
       key="on"
-      className="flex h-10 items-center gap-1 rounded-lg border pl-3"
+      className="border-input-border flex h-11 items-center gap-1 rounded-lg border pl-3"
     >
       <span className="text-sm font-medium">Sound is on</span>
       <Button

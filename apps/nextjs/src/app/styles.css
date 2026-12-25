@@ -2,6 +2,14 @@
 @import "tw-animate-css";
 @import "@opendash/tailwind-config/theme";
 
+/* Edges of things to fill in or press: 3:1 and up against white. */
+:root {
+  --input-border: #7d8a82;
+}
+@theme inline {
+  --color-input-border: var(--input-border);
+}
+
 @source "../../../../packages/ui/src/*.{ts,tsx}";
 
 @layer base {
@@ -11,7 +19,10 @@
   h1,
   h2,
   h3 {
-    font-family: var(--font-display);
+    /* Not var(--font-display), which cannot see the fonts set on the body. */
+    font-family:
+      var(--font-space-grotesk), var(--font-inter), ui-sans-serif, system-ui,
+      sans-serif;
     letter-spacing: -0.01em;
     text-wrap: balance;
   }
@@ -19,8 +30,21 @@
   [role="button"]:not(:disabled) {
     cursor: pointer;
   }
+  /* The page behind an open dialog stays where it is. */
+  html:has(dialog[open]) {
+    overflow: hidden;
+  }
   :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }

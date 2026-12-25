@@ -5,11 +5,10 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
 import type { Thumb } from "@opendash/validators";
-import { cn } from "@opendash/ui";
 import { errorText, THUMB_LABEL } from "@opendash/validators";
 
 import { useTRPC } from "~/trpc/react";
-import { Button, Card, Input } from "./ui";
+import { Button, Card, Input, ToggleChip } from "./ui";
 
 type Order = RouterOutputs["order"]["byId"];
 type About = "food" | "delivery";
@@ -50,23 +49,15 @@ function Question({
         {(["up", "down"] as Thumb[]).map((thumb) => {
           const on = chosen === thumb;
           return (
-            <button
+            <ToggleChip
               key={thumb}
-              type="button"
-              aria-pressed={on}
+              on={on}
               disabled={rate.isPending}
               onClick={() => rate.mutate({ orderId: order.id, about, thumb })}
-              className={cn(
-                "flex h-11 items-center gap-2 rounded-lg border-2 px-4 text-sm font-semibold",
-                on
-                  ? "border-primary bg-accent text-accent-foreground"
-                  : "hover:bg-muted",
-              )}
             >
               <span aria-hidden>{thumb === "up" ? "👍" : "👎"}</span>
               {THUMB_LABEL[thumb]}
-              {on ? <span aria-hidden>✓</span> : null}
-            </button>
+            </ToggleChip>
           );
         })}
       </div>

@@ -13,9 +13,9 @@ import {
   formulaPayCents,
 } from "@opendash/validators";
 
+import { AdminPage } from "~/components/admin-page";
 import { People } from "~/components/admin-people";
-import { AdminTabs } from "~/components/admin-tabs";
-import { Gate, Page } from "~/components/header";
+import { Waiting } from "~/components/load";
 import { Button, Card, Field, Input, Notice, Switch } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
@@ -129,7 +129,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
       }}
     >
       <Card>
-        <h2 className="text-lg font-bold">Driver pay and the delivery price</h2>
+        <h3 className="text-lg font-bold">Driver pay and the delivery price</h3>
         <p className="text-muted-foreground mt-1 text-sm">
           Pay follows the trip from the restaurant to the customer. The customer
           is quoted a fixed price that covers the hourly minimum, and is charged
@@ -167,7 +167,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
       </Card>
 
       <Card>
-        <h2 className="text-lg font-bold">Fees</h2>
+        <h3 className="text-lg font-bold">Fees</h3>
         <div className="mt-4 grid gap-4 sm:grid-cols-3">
           {money(
             "OpenDash fee, % of food",
@@ -203,7 +203,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
       </Card>
 
       <Card>
-        <h2 className="text-lg font-bold">Delivery area</h2>
+        <h3 className="text-lg font-bold">Delivery area</h3>
         <div className="mt-4 grid gap-4 sm:grid-cols-3">
           {money(
             "Farthest delivery, in miles",
@@ -214,7 +214,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
       </Card>
 
       <Card>
-        <h2 className="text-lg font-bold">Waiting and offering deliveries</h2>
+        <h3 className="text-lg font-bold">Waiting and offering deliveries</h3>
         <div className="mt-4 grid gap-4 sm:grid-cols-3">
           {money(
             "Minutes a restaurant has to answer",
@@ -254,12 +254,12 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
       </Card>
 
       <Card>
-        <h2 className="text-lg font-bold">How to reach you</h2>
+        <h3 className="text-lg font-bold">How to reach you</h3>
         <p className="text-muted-foreground mt-1 text-sm">
           Restaurants and drivers see this when you pause them.
         </p>
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
-          <Field label="Phone">
+          <Field label="Phone" optional>
             <Input
               type="tel"
               maxLength={20}
@@ -267,7 +267,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
               onChange={set("contactPhone")}
             />
           </Field>
-          <Field label="Email">
+          <Field label="Email" optional>
             <Input
               type="email"
               value={f.contactEmail}
@@ -295,9 +295,7 @@ function Settings({ coop }: { coop: Setup["coop"] }) {
 function SetupView() {
   const trpc = useTRPC();
   const q = useQuery(trpc.admin.setup.queryOptions());
-  if (q.isLoading || !q.data) {
-    return <p className="text-muted-foreground text-sm">Loading…</p>;
-  }
+  if (!q.data) return <Waiting query={q} what="the setup" />;
   return (
     <div className="flex flex-col gap-6">
       <People setup={q.data} />
@@ -309,12 +307,8 @@ function SetupView() {
 
 export default function AdminSetupPage() {
   return (
-    <Page>
-      <Gate need="admin">
-        <h1 className="mb-4 text-3xl font-bold">Operator</h1>
-        <AdminTabs />
-        <SetupView />
-      </Gate>
-    </Page>
+    <AdminPage title="Setup">
+      <SetupView />
+    </AdminPage>
   );
 }

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
@@ -15,6 +14,7 @@ import {
 } from "@opendash/validators";
 
 import { Gate, Page } from "~/components/header";
+import { Waiting } from "~/components/load";
 import {
   Button,
   Chip,
@@ -88,13 +88,14 @@ function ItemForm({
         <Field label="Name">
           <Input
             required
-            autoFocus
+            data-autofocus
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
         </Field>
         <Field
           label="Description"
+          optional
           hint="One line customers see under the name."
         >
           <Input
@@ -108,6 +109,7 @@ function ItemForm({
             required
             inputMode="decimal"
             pattern="[0-9]+(\.[0-9]{1,2})?"
+            title="A price such as 12.50"
             value={price}
             onChange={(e) => setPrice(e.target.value)}
             placeholder="12.50"
@@ -251,10 +253,10 @@ function OptionsForm({
                 />
               </Field>
             </div>
-            <label className="mt-3 flex items-center gap-2 text-sm">
+            <label className="mt-1 flex min-h-11 items-center gap-3 text-sm">
               <input
                 type="checkbox"
-                className="accent-primary size-4"
+                className="accent-primary size-5"
                 checked={g.required}
                 onChange={(e) => change(i, { required: e.target.checked })}
               />
@@ -269,9 +271,13 @@ function OptionsForm({
                     ),
                   });
                 return (
-                  <li key={j} className="flex items-center gap-2">
+                  <li
+                    key={j}
+                    className="flex items-center gap-2 max-sm:flex-wrap"
+                  >
                     <Input
                       required
+                      className="max-sm:w-full"
                       maxLength={40}
                       aria-label={`Choice ${j + 1} name`}
                       placeholder="Large"
@@ -281,8 +287,10 @@ function OptionsForm({
                     <Input
                       inputMode="decimal"
                       aria-label={`Choice ${j + 1} extra price in dollars`}
-                      placeholder="+0.00"
-                      className="w-24"
+                      placeholder="Extra $"
+                      pattern="[+\-]?[0-9]*(\.[0-9]{1,2})?"
+                      title="An extra price such as 1.50, or nothing"
+                      className="w-28 shrink-0"
                       value={o.extra}
                       onChange={(e) => setOption({ extra: e.target.value })}
                     />
@@ -547,7 +555,7 @@ function SectionForm({
         <Field label="Section name">
           <Input
             required
-            autoFocus
+            data-autofocus
             maxLength={40}
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -603,7 +611,7 @@ function MoveButtons({
         aria-disabled={end}
         onClick={() => (end ? undefined : onMove(direction, buttonId))}
         className={cn(
-          "size-8 shrink-0 rounded-lg border text-sm",
+          "border-input-border size-11 shrink-0 rounded-lg border text-sm sm:size-9 pointer-coarse:size-11",
           end ? "cursor-not-allowed opacity-40" : "hover:bg-muted",
         )}
       >
@@ -627,7 +635,7 @@ function StateButtons({
     <div
       role="group"
       aria-label={`${item.name} is`}
-      className="flex overflow-hidden rounded-lg border"
+      className="border-input-border flex overflow-hidden rounded-lg border max-sm:w-full"
     >
       {DISH_STATES.map((state) => {
         const on = item.state === state;
@@ -639,7 +647,7 @@ function StateButtons({
             disabled={disabled}
             onClick={() => (on ? undefined : onPick(state))}
             className={cn(
-              "h-8 border-r px-3 text-xs font-semibold last:border-r-0",
+              "border-input-border h-11 border-r px-3 text-sm font-semibold whitespace-nowrap last:border-r-0 focus-visible:-outline-offset-2 max-sm:flex-1 max-sm:px-1.5 sm:h-9 pointer-coarse:h-11",
               !on
                 ? "text-muted-foreground hover:bg-muted"
                 : state === "available"
@@ -696,7 +704,6 @@ function Menu({ restaurantId }: { restaurantId: string }) {
   const choices = sections
     .flatMap((c) => c.items)
     .find((i) => i.id === choicesId);
-  const error = setState.error ?? moveSection.error ?? moveItem.error;
   const moving = moveSection.isPending || moveItem.isPending;
 
   // Moving a row can take the focus off its button, so it is put back.
@@ -714,10 +721,7 @@ function Menu({ restaurantId }: { restaurantId: string }) {
 
   return (
     <>
-      <Link href="/kitchen" className="text-muted-foreground text-sm">
-        ← Orders
-      </Link>
-      <h1 className="mt-2 text-3xl font-bold">Menu</h1>
+      <h1 className="text-3xl font-bold">Menu</h1>
       <p className="text-muted-foreground mt-1 text-sm">
         Ran out of something? Press “Sold out today” and it comes back by itself
         tomorrow. “Hidden” takes a dish off the menu until you bring it back.
@@ -725,14 +729,10 @@ function Menu({ restaurantId }: { restaurantId: string }) {
       <p aria-live="polite" className="sr-only">
         {said}
       </p>
-      {error ? (
-        <div className="mt-4">
-          <Notice tone="red">{errorText(error)}</Notice>
+      {!menu.data ? (
+        <div className="mt-6">
+          <Waiting query={menu} what="your menu" />
         </div>
-      ) : null}
-
-      {menu.isLoading ? (
-        <p className="text-muted-foreground mt-6 text-sm">Loading menu…</p>
       ) : null}
       {menu.data?.length === 0 ? (
         <div className="mt-6">
@@ -745,7 +745,9 @@ function Menu({ restaurantId }: { restaurantId: string }) {
       {sections.map((c, ci) => (
         <section key={c.id} className="mt-8" aria-label={c.name}>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="mr-auto text-xl font-bold">{c.name}</h2>
+            <h2 className="mr-auto text-xl font-bold max-sm:w-full">
+              {c.name}
+            </h2>
             <MoveButtons
               id={c.id}
               name={`the ${c.name} section`}
@@ -776,6 +778,11 @@ function Menu({ restaurantId }: { restaurantId: string }) {
               Add dish
             </Button>
           </div>
+          {moveSection.error && moveSection.variables.categoryId === c.id ? (
+            <div className="mt-3">
+              <Notice tone="red">{errorText(moveSection.error)}</Notice>
+            </div>
+          ) : null}
           <ul className="mt-3 flex flex-col divide-y rounded-xl border">
             {c.items.length === 0 ? (
               <li className="text-muted-foreground px-4 py-4 text-sm">
@@ -788,16 +795,16 @@ function Menu({ restaurantId }: { restaurantId: string }) {
                 <div className="flex items-start gap-4">
                   <div className="min-w-0 flex-1">
                     <p className="font-semibold">{i.name}</p>
-                    <p className="text-muted-foreground truncate text-sm">
+                    <p className="text-muted-foreground line-clamp-2 text-sm">
                       {[
                         i.description,
                         i.optionSummary && `Choices: ${i.optionSummary}`,
                       ]
                         .filter(Boolean)
-                        .join(" · ")}
+                        .join(". ")}
                     </p>
                     {i.outOfChoices ? (
-                      <Chip tone="amber" className="mt-1">
+                      <Chip tone="amber" className="mt-1 whitespace-normal">
                         Shows as sold out: no choices left under{" "}
                         {i.outOfChoices}
                       </Chip>
@@ -812,10 +819,16 @@ function Menu({ restaurantId }: { restaurantId: string }) {
                     item={i}
                     disabled={setState.isPending}
                     onPick={(state) =>
-                      setState.mutate({ restaurantId, itemId: i.id, state })
+                      setState.mutate(
+                        { restaurantId, itemId: i.id, state },
+                        {
+                          onSuccess: () =>
+                            setSaid(`${i.name}: ${DISH_STATE_LABEL[state]}.`),
+                        },
+                      )
                     }
                   />
-                  <span className="flex-1" />
+                  <span className="flex-1 max-sm:hidden" />
                   <Button
                     variant="quiet"
                     size="sm"
@@ -846,35 +859,48 @@ function Menu({ restaurantId }: { restaurantId: string }) {
                     }}
                   />
                 </div>
+                {[setState, moveItem].map((m, n) =>
+                  m.error && m.variables.itemId === i.id ? (
+                    <Notice key={n} tone="red">
+                      {errorText(m.error)}
+                    </Notice>
+                  ) : null,
+                )}
               </li>
             ))}
           </ul>
         </section>
       ))}
 
-      <form
-        className="mt-10 flex max-w-md items-end gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          addCategory.mutate(
-            { restaurantId, name: newCategory },
-            { onSuccess: () => setNewCategory("") },
-          );
-        }}
-      >
-        <Field label="New section" className="flex-1">
-          <Input
-            required
-            maxLength={40}
-            value={newCategory}
-            onChange={(e) => setNewCategory(e.target.value)}
-            placeholder="Desserts"
-          />
-        </Field>
-        <Button type="submit" variant="ghost" disabled={addCategory.isPending}>
-          Add section
-        </Button>
-      </form>
+      {menu.data ? (
+        <form
+          className="mt-10 flex max-w-md items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            addCategory.mutate(
+              { restaurantId, name: newCategory },
+              { onSuccess: () => setNewCategory("") },
+            );
+          }}
+        >
+          <Field label="New section" className="flex-1">
+            <Input
+              required
+              maxLength={40}
+              value={newCategory}
+              onChange={(e) => setNewCategory(e.target.value)}
+              placeholder="Desserts"
+            />
+          </Field>
+          <Button
+            type="submit"
+            variant="ghost"
+            disabled={addCategory.isPending}
+          >
+            Add section
+          </Button>
+        </form>
+      ) : null}
       {addCategory.error ? (
         <div className="mt-3">
           <Notice tone="red">{errorText(addCategory.error)}</Notice>

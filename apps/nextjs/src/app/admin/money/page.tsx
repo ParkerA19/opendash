@@ -1,13 +1,21 @@
 "use client";
 
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
-import { errorText, formatCents } from "@opendash/validators";
+import { formatCents } from "@opendash/validators";
 
-import { AdminTabs } from "~/components/admin-tabs";
-import { Gate, Page } from "~/components/header";
-import { Button, Card, Empty, Notice } from "~/components/ui";
+import { AdminPage } from "~/components/admin-page";
+import { Waiting } from "~/components/load";
+import {
+  Button,
+  Card,
+  Confirm,
+  Empty,
+  Notice,
+  TableBox,
+} from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
 
 type Money = RouterOutputs["admin"]["money"];
@@ -28,8 +36,14 @@ function Owed({
       // Also after an error, which can mean the amount has just changed.
       onSettled: () =>
         queryClient.invalidateQueries({ queryKey: trpc.admin.pathKey() }),
+      onSuccess: () => setPaying(null),
     }),
   );
+  const [paying, setPaying] = useState<Money["restaurants"][number] | null>(
+    null,
+  );
+  // The amount may change while the dialog is open, so it follows the list.
+  const row = paying ? (rows.find((r) => r.id === paying.id) ?? paying) : null;
   return (
     <section>
       <h2 className="text-xl font-bold">{title}</h2>
@@ -37,22 +51,33 @@ function Owed({
         {rows.length === 0 ? (
           <Empty title={empty} />
         ) : (
-          <div className="overflow-x-auto rounded-xl border">
+          <TableBox label={`${title}: what they are owed`}>
             <table className="w-full text-sm">
               <thead className="text-muted-foreground text-left">
                 <tr className="border-b">
-                  <th className="px-4 py-2 font-medium">Name</th>
-                  <th className="px-4 py-2 text-right font-medium">Owed</th>
-                  <th className="px-4 py-2 text-right font-medium">
+                  <th scope="col" className="px-4 py-2 font-medium">
+                    Name
+                  </th>
+                  <th scope="col" className="px-4 py-2 text-right font-medium">
+                    Owed
+                  </th>
+                  <th scope="col" className="px-4 py-2 text-right font-medium">
                     Paid out, last 30 days
                   </th>
-                  <th className="px-4 py-2" />
+                  <th scope="col" className="px-4 py-2">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {rows.map((r) => (
                   <tr key={r.id}>
-                    <td className="px-4 py-3 font-semibold">{r.name}</td>
+                    <th
+                      scope="row"
+                      className="min-w-36 px-4 py-3 text-left font-semibold"
+                    >
+                      {r.name}
+                    </th>
                     <td className="px-4 py-3 text-right tabular-nums">
                       {formatCents(r.owedCents)}
                     </td>
@@ -64,18 +89,10 @@ function Owed({
                         <Button
                           variant="ghost"
                           size="sm"
-                          disabled={paid.isPending}
+                          aria-label={`Mark ${r.name} as paid`}
                           onClick={() => {
-                            if (
-                              window.confirm(
-                                `Record that ${formatCents(r.owedCents)} was paid to ${r.name}? This only updates the record. It does not move money.`,
-                              )
-                            )
-                              paid.mutate({
-                                type: r.type,
-                                id: r.id,
-                                owedCents: r.owedCents,
-                              });
+                            paid.reset();
+                            setPaying(r);
                           }}
                         >
                           Mark paid
@@ -86,13 +103,36 @@ function Owed({
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableBox>
         )}
       </div>
-      {paid.error ? (
-        <div className="mt-3">
-          <Notice tone="red">{errorText(paid.error)}</Notice>
-        </div>
+      <p role="status" className="mt-2 text-sm empty:hidden">
+        {paid.isSuccess
+          ? `Recorded. ${formatCents(paid.variables.owedCents)} is marked as paid.`
+          : ""}
+      </p>
+      {row ? (
+        <Confirm
+          title={`Did you pay ${row.name} ${formatCents(row.owedCents)}?`}
+          confirm={`Mark ${formatCents(row.owedCents)} as paid`}
+          keep="Not yet"
+          danger={false}
+          pending={paid.isPending}
+          error={paid.error}
+          onConfirm={() =>
+            paid.mutate({
+              type: row.type,
+              id: row.id,
+              owedCents: row.owedCents,
+            })
+          }
+          onClose={() => setPaying(null)}
+        >
+          <p>
+            This only updates the record. It does not move any money, so pay{" "}
+            {row.name} first.
+          </p>
+        </Confirm>
       ) : null}
     </section>
   );
@@ -103,11 +143,7 @@ function MoneyView() {
   const q = useQuery(trpc.admin.money.queryOptions());
   const m = q.data;
   if (!m) {
-    return (
-      <p className="text-muted-foreground text-sm">
-        {q.error ? "Money could not be loaded." : "Loading…"}
-      </p>
-    );
+    return <Waiting query={q} what="the money page" />;
   }
   const share = (cents: number) =>
     m.chargedCents > 0 ? `${Math.round((cents / m.chargedCents) * 100)}%` : "";
@@ -221,12 +257,8 @@ function MoneyView() {
 
 export default function AdminMoneyPage() {
   return (
-    <Page>
-      <Gate need="admin">
-        <h1 className="mb-4 text-3xl font-bold">Operator</h1>
-        <AdminTabs />
-        <MoneyView />
-      </Gate>
-    </Page>
+    <AdminPage title="Money">
+      <MoneyView />
+    </AdminPage>
   );
 }

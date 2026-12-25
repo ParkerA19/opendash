@@ -118,7 +118,9 @@ function AskFirst({
         {again.closedMessage ? (
           <Notice tone="amber">
             {again.closedMessage}
-            {empty ? "" : " Your cart is kept until then."}
+            {empty
+              ? ""
+              : " We’ll fill your cart, and it stays there until then."}
           </Notice>
         ) : null}
         {again.notes.length > 0 ? (

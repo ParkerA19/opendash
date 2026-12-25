@@ -14,9 +14,10 @@ import {
   ORDER_STATUS_LABEL,
 } from "@opendash/validators";
 
-import { AdminTabs } from "~/components/admin-tabs";
+import { AdminPage } from "~/components/admin-page";
 import { useTabTitle } from "~/components/alerts";
-import { Gate, Page } from "~/components/header";
+import { formatTime, minutesSince, waited } from "~/components/format";
+import { ConnectionLost, Waiting } from "~/components/load";
 import { isLive, ManageOrder } from "~/components/manage-order";
 import {
   Button,
@@ -24,9 +25,8 @@ import {
   Card,
   Chip,
   Empty,
-  minutesSince,
   Notice,
-  timeOf,
+  TableBox,
   useNow,
 } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
@@ -64,7 +64,7 @@ function Trouble({ order: o, onManage }: { order: Row; onManage: () => void }) {
               : `The wait is over, so ${driver} may leave the food at the door.`,
           ]
         : [
-            `Picked up ${minutesSince(d.pickedUpAt)} min ago and not delivered`,
+            `Picked up ${waited(d.pickedUpAt)} ago and not delivered`,
             `Call ${driver} to check that everything is fine.`,
           ];
   const people = [
@@ -77,11 +77,11 @@ function Trouble({ order: o, onManage }: { order: Row; onManage: () => void }) {
         <p className="font-semibold">
           <Link
             href={`/admin/orders/${o.id}`}
-            className="underline-offset-2 hover:underline"
+            className="text-primary underline"
           >
             #{o.number}
           </Link>{" "}
-          · {title}
+          {title}
         </p>
         <p className="mt-0.5 text-sm">{text}</p>
         <p className="text-muted-foreground mt-1 flex flex-wrap gap-x-4 text-sm">
@@ -136,9 +136,7 @@ function Overview() {
       ? `(${attention}) ${attention === 1 ? "Order needs" : "Orders need"} attention`
       : null,
   );
-  if (q.isLoading || !q.data) {
-    return <p className="text-muted-foreground text-sm">Loading…</p>;
-  }
+  if (!q.data) return <Waiting query={q} what="the orders" />;
   const { counts, orders } = q.data;
   const stats = [
     { label: "Orders in progress", value: counts.inProgress },
@@ -151,6 +149,7 @@ function Overview() {
 
   return (
     <>
+      <ConnectionLost query={q} />
       {trouble.length > 0 ? (
         <Card className="border-destructive/40 mb-4 pb-1">
           <h2 className="text-destructive text-lg font-bold">
@@ -173,7 +172,7 @@ function Overview() {
               : `${counts.openProblems} problem reports are waiting for a reply`}
           </p>
           <Link href="/admin/problems" className={buttonClass("ghost", "sm")}>
-            Answer
+            Read and reply
           </Link>
         </Card>
       ) : null}
@@ -199,10 +198,21 @@ function Overview() {
             <ul className="mt-1 flex flex-col gap-0.5">
               {unanswered.map((o) => (
                 <li key={o.id}>
-                  #{o.number} has waited {minutesSince(o.placedAt)} min.{" "}
-                  {o.restaurantPhone
-                    ? `Call ${o.restaurantName} on ${o.restaurantPhone}.`
-                    : `Get in touch with ${o.restaurantName}.`}
+                  #{o.number} has waited {waited(o.placedAt)}.{" "}
+                  {o.restaurantPhone ? (
+                    <>
+                      Call {o.restaurantName} at{" "}
+                      <a
+                        href={`tel:${o.restaurantPhone}`}
+                        className="font-semibold underline"
+                      >
+                        {o.restaurantPhone}
+                      </a>
+                      .
+                    </>
+                  ) : (
+                    `Get in touch with ${o.restaurantName}.`
+                  )}
                 </li>
               ))}
             </ul>
@@ -225,7 +235,7 @@ function Overview() {
           Orders appear here the moment a customer pays.
         </Empty>
       ) : (
-        <div className="overflow-x-auto rounded-xl border">
+        <TableBox label="Orders from the last 24 hours">
           <table className="w-full text-left text-sm">
             <thead className="bg-muted text-muted-foreground text-xs">
               <tr>
@@ -236,10 +246,14 @@ function Overview() {
                   "Status",
                   "Driver",
                   "Total",
-                  "",
+                  "Actions",
                 ].map((h) => (
-                  <th key={h} className="px-4 py-2.5 font-semibold">
-                    {h}
+                  <th
+                    key={h}
+                    scope="col"
+                    className="px-4 py-2.5 font-semibold whitespace-nowrap"
+                  >
+                    {h === "Actions" ? <span className="sr-only">{h}</span> : h}
                   </th>
                 ))}
               </tr>
@@ -259,16 +273,16 @@ function Overview() {
                     <td className="px-4 py-3 whitespace-nowrap">
                       <Link
                         href={`/admin/orders/${o.id}`}
-                        className="font-semibold underline-offset-2 hover:underline"
+                        className="text-primary font-semibold underline"
                       >
                         #{o.number}
                       </Link>
                       <span className="text-muted-foreground ml-2 text-xs">
-                        {timeOf(o.placedAt)}
+                        {formatTime(o.placedAt)}
                       </span>
                     </td>
-                    <td className="px-4 py-3">{o.restaurantName}</td>
-                    <td className="px-4 py-3">{o.customerName}</td>
+                    <td className="min-w-36 px-4 py-3">{o.restaurantName}</td>
+                    <td className="min-w-32 px-4 py-3">{o.customerName}</td>
                     <td className="px-4 py-3">
                       <Chip
                         tone={
@@ -284,18 +298,18 @@ function Overview() {
                         }
                       >
                         {o.unanswered
-                          ? `No answer for ${minutesSince(o.placedAt)} min`
+                          ? `No answer for ${waited(o.placedAt)}`
                           : ORDER_STATUS_LABEL[o.status]}
                       </Chip>
                     </td>
                     <td className="px-4 py-3">
                       {!o.delivery ? (
-                        <span className="text-muted-foreground">—</span>
+                        <span className="text-muted-foreground">None yet</span>
                       ) : (
                         (o.delivery.courierName ??
                         (o.delivery.status === "open" ? (
                           <Chip tone={waiting >= 5 ? "amber" : "gray"}>
-                            Unclaimed {waiting} min
+                            Unclaimed {waited(o.delivery.openSince)}
                           </Chip>
                         ) : (
                           DELIVERY_STATUS_LABEL[o.delivery.status]
@@ -310,6 +324,7 @@ function Overview() {
                         <Button
                           variant="ghost"
                           size="sm"
+                          aria-label={`Manage order ${o.number}`}
                           onClick={() => setManaging(o)}
                         >
                           Manage
@@ -321,7 +336,7 @@ function Overview() {
               })}
             </tbody>
           </table>
-        </div>
+        </TableBox>
       )}
       {managing ? (
         <ManageOrder order={managing} onClose={() => setManaging(null)} />
@@ -330,14 +345,10 @@ function Overview() {
   );
 }
 
-export default function AdminPage() {
+export default function AdminOverviewPage() {
   return (
-    <Page>
-      <Gate need="admin">
-        <h1 className="mb-4 text-3xl font-bold">Operator</h1>
-        <AdminTabs />
-        <Overview />
-      </Gate>
-    </Page>
+    <AdminPage title="Live orders">
+      <Overview />
+    </AdminPage>
   );
 }

@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import type { RouterOutputs } from "@opendash/api";
 import type { ProblemKind } from "@opendash/validators";
+import { cn } from "@opendash/ui";
 import {
   asksForItems,
   errorText,
@@ -14,7 +15,17 @@ import {
 } from "@opendash/validators";
 
 import { useTRPC } from "~/trpc/react";
-import { Button, Card, Chip, inputClass, Modal, Notice } from "./ui";
+import {
+  Button,
+  Card,
+  Chip,
+  ChoiceRow,
+  Field,
+  inputClass,
+  Modal,
+  Notice,
+  Textarea,
+} from "./ui";
 
 type Order = RouterOutputs["order"]["byId"];
 type Problem = Order["problems"][number];
@@ -121,93 +132,92 @@ export function ReportProblem({
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-2 text-sm font-medium">What went wrong?</legend>
           {KINDS.map(([key, label]) => (
-            <label
+            <ChoiceRow
               key={key}
-              className="has-checked:border-primary has-checked:bg-accent flex cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-sm"
+              type="radio"
+              name="kind"
+              checked={kind === key}
+              onChange={() => setKind(key)}
             >
-              <input
-                type="radio"
-                name="kind"
-                className="accent-primary size-4"
-                checked={kind === key}
-                onChange={() => setKind(key)}
-              />
               {label}
-            </label>
+            </ChoiceRow>
           ))}
         </fieldset>
 
         {needsItems ? (
-          <fieldset className="flex flex-col divide-y rounded-lg border px-4">
+          <fieldset>
             <legend className="mb-2 text-sm font-medium">
               {kind === "missing_items"
                 ? "Which items were missing?"
                 : "Which items were wrong or poor quality?"}
             </legend>
-            {order.items.map((i) => {
-              const quantity = picked[i.id] ?? 0;
-              return (
-                <div key={i.id} className="flex items-center gap-3 py-3">
-                  <label className="flex flex-1 cursor-pointer items-center gap-3 text-sm">
-                    <input
-                      type="checkbox"
-                      className="accent-primary size-4"
-                      checked={quantity > 0}
-                      onChange={(e) =>
-                        setPicked((p) => ({
-                          ...p,
-                          [i.id]: e.target.checked ? i.quantity : 0,
-                        }))
-                      }
-                    />
-                    <span>
-                      {i.name}
-                      {i.options.length > 0 ? (
-                        <span className="text-muted-foreground block text-xs">
-                          {i.options.join(", ")}
-                        </span>
-                      ) : null}
-                    </span>
-                  </label>
-                  {i.quantity > 1 && quantity > 0 ? (
-                    <select
-                      aria-label={`How many ${i.name}`}
-                      className="bg-background h-9 rounded-lg border px-2 text-sm"
-                      value={quantity}
-                      onChange={(e) =>
-                        setPicked((p) => ({
-                          ...p,
-                          [i.id]: Number(e.target.value),
-                        }))
-                      }
-                    >
-                      {Array.from({ length: i.quantity }, (_, n) => (
-                        <option key={n + 1} value={n + 1}>
-                          {n + 1} of {i.quantity}
-                        </option>
-                      ))}
-                    </select>
-                  ) : null}
-                </div>
-              );
-            })}
+            <div className="border-input-border divide-y rounded-lg border px-4">
+              {order.items.map((i) => {
+                const quantity = picked[i.id] ?? 0;
+                return (
+                  <div key={i.id} className="flex items-center gap-3 py-1">
+                    <label className="flex min-h-11 flex-1 cursor-pointer items-center gap-3 text-sm">
+                      <input
+                        type="checkbox"
+                        className="accent-primary size-5"
+                        checked={quantity > 0}
+                        onChange={(e) =>
+                          setPicked((p) => ({
+                            ...p,
+                            [i.id]: e.target.checked ? i.quantity : 0,
+                          }))
+                        }
+                      />
+                      <span>
+                        {i.name}
+                        {i.options.length > 0 ? (
+                          <span className="text-muted-foreground block text-xs">
+                            {i.options.join(", ")}
+                          </span>
+                        ) : null}
+                      </span>
+                    </label>
+                    {i.quantity > 1 && quantity > 0 ? (
+                      <select
+                        aria-label={`How many ${i.name}`}
+                        className={cn(inputClass, "w-28")}
+                        value={quantity}
+                        onChange={(e) =>
+                          setPicked((p) => ({
+                            ...p,
+                            [i.id]: Number(e.target.value),
+                          }))
+                        }
+                      >
+                        {Array.from({ length: i.quantity }, (_, n) => (
+                          <option key={n + 1} value={n + 1}>
+                            {n + 1} of {i.quantity}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
           </fieldset>
         ) : null}
 
         {kind ? (
-          <label className="flex flex-col gap-1.5 text-sm">
-            <span className="font-medium">
-              {kind === "other"
+          <Field
+            label={
+              kind === "other"
                 ? "Tell us what was wrong"
-                : "Anything else we should know? (optional)"}
-            </span>
-            <textarea
-              className={`${inputClass} h-24 py-2`}
+                : "Anything else we should know?"
+            }
+            optional={kind !== "other"}
+          >
+            <Textarea
               maxLength={500}
               value={note}
               onChange={(e) => setNote(e.target.value)}
             />
-          </label>
+          </Field>
         ) : null}
 
         {send.error ? (

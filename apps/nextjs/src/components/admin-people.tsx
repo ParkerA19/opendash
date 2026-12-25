@@ -8,8 +8,8 @@ import type { RouterOutputs } from "@opendash/api";
 import { errorText, ratingText, VEHICLE_LABEL } from "@opendash/validators";
 
 import { useTRPC } from "~/trpc/react";
+import { ago } from "./format";
 import {
-  ago,
   Button,
   Card,
   Chip,
@@ -73,19 +73,19 @@ function AddRestaurant({ onClose }: { onClose: () => void }) {
           <Input
             required
             minLength={2}
-            autoFocus
+            data-autofocus
             value={f.name}
             onChange={set("name")}
           />
         </Field>
-        <Field label="Kind of food" className="sm:col-span-3">
+        <Field label="Kind of food" optional className="sm:col-span-3">
           <Input
             value={f.cuisine}
             onChange={set("cuisine")}
             placeholder="Thai"
           />
         </Field>
-        <Field label="Phone" className="sm:col-span-3">
+        <Field label="Phone" optional className="sm:col-span-3">
           <Input type="tel" value={f.phone} onChange={set("phone")} />
         </Field>
         <Field label="Street address" className="sm:col-span-6">
@@ -169,7 +169,7 @@ function InviteCourier({ onClose }: { onClose: () => void }) {
           <Input
             required
             type="email"
-            autoFocus
+            data-autofocus
             value={email}
             onChange={(e) => setEmail(e.target.value)}
           />
@@ -235,7 +235,7 @@ function InviteOperator({ onClose }: { onClose: () => void }) {
           <Input
             required
             type="email"
-            autoFocus
+            data-autofocus
             value={email}
             onChange={(e) => setEmail(e.target.value)}
           />
@@ -279,9 +279,7 @@ function InviteRow({
       <div className="min-w-48 flex-1">
         <p className="font-medium">{invite.email}</p>
         <p className="text-muted-foreground">
-          {[detail, `Invited ${ago(invite.sentAt)}`]
-            .filter(Boolean)
-            .join(" · ")}
+          {[detail, `Invited ${ago(invite.sentAt)}`].filter(Boolean).join(", ")}
         </p>
         <p role="status">
           {renew.isSuccess
@@ -528,7 +526,7 @@ export function People({ setup }: { setup: Setup }) {
                   <p className="text-muted-foreground">
                     Food: {ratingText(r.rating)}
                     {r.openOrders > 0
-                      ? ` · ${r.openOrders} open ${r.openOrders === 1 ? "order" : "orders"}`
+                      ? `. ${r.openOrders} open ${r.openOrders === 1 ? "order" : "orders"}`
                       : ""}
                   </p>
                 </div>
@@ -594,11 +592,10 @@ export function People({ setup }: { setup: Setup }) {
               <div className="min-w-48 flex-1">
                 <p className="font-semibold">{c.name}</p>
                 <p className="text-muted-foreground">
-                  {VEHICLE_LABEL[c.vehicle]} ·{" "}
+                  {VEHICLE_LABEL[c.vehicle]},{" "}
                   {c.delivered === 1
-                    ? "1 delivery completed"
-                    : `${c.delivered} deliveries completed`}{" "}
-                  ·{" "}
+                    ? "1 delivery completed."
+                    : `${c.delivered} deliveries completed.`}{" "}
                   {c.lastSeenAt
                     ? `Last seen ${ago(c.lastSeenAt)}`
                     : "Never been online"}

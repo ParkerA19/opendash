@@ -14,7 +14,10 @@ export const metadata: Metadata = {
       ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}`
       : "http://localhost:3000",
   ),
-  title: { default: "OpenDash", template: "%s · OpenDash" },
+  title: {
+    default: "Order food in New York City · OpenDash",
+    template: "%s · OpenDash",
+  },
   description: "Food delivery where the only fee is the card fee.",
   openGraph: {
     title: "OpenDash",
@@ -41,6 +44,14 @@ export default function RootLayout(props: { children: React.ReactNode }) {
           display.variable,
         )}
       >
+        {/* Here and not in each page, because Next moves the focus to the first
+            thing in a page after every link. */}
+        <a
+          href="#main"
+          className="bg-primary text-primary-foreground fixed top-2 left-2 z-50 -translate-y-20 rounded-lg px-4 py-2.5 text-sm font-semibold focus:translate-y-0"
+        >
+          Skip to content
+        </a>
         <TRPCReactProvider>{props.children}</TRPCReactProvider>
       </body>
     </html>

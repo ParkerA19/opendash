@@ -5,10 +5,18 @@ import { useQuery } from "@tanstack/react-query";
 
 import { formatCents, ORDER_STATUS_LABEL } from "@opendash/validators";
 
+import { formatDay } from "~/components/format";
 import { Gate, Page } from "~/components/header";
+import { Waiting } from "~/components/load";
 import { OrderAgain } from "~/components/order-again";
-import { Chip, Empty } from "~/components/ui";
+import { buttonClass, Chip, Empty } from "~/components/ui";
 import { useTRPC } from "~/trpc/react";
+
+/** Some states read differently to the person waiting for the food. */
+const STATUS: Partial<Record<string, string>> = {
+  placed: "Sent to restaurant",
+  ready: "Food is ready",
+};
 
 function Orders() {
   const trpc = useTRPC();
@@ -17,9 +25,9 @@ function Orders() {
     <>
       <h1 className="text-3xl font-bold">Your orders</h1>
       <div className="mt-6">
-        {orders.isLoading ? (
-          <p className="text-muted-foreground text-sm">Loading…</p>
-        ) : orders.data?.length ? (
+        {!orders.data ? (
+          <Waiting query={orders} what="your orders" />
+        ) : orders.data.length > 0 ? (
           <ul className="flex flex-col divide-y rounded-xl border">
             {orders.data.map((o) => (
               <li
@@ -28,36 +36,36 @@ function Orders() {
               >
                 <Link
                   href={`/orders/${o.id}`}
-                  className="hover:bg-muted flex w-full items-center gap-4 px-5 py-4 sm:w-auto sm:flex-1"
+                  className="hover:bg-muted flex w-full items-center gap-3 px-4 py-4 sm:w-auto sm:flex-1 sm:gap-4 sm:px-5"
                 >
-                  <div className="flex-1">
-                    <p className="font-semibold">{o.restaurantName}</p>
-                    <p className="text-muted-foreground text-sm">
-                      Order #{o.number}
-                      {o.placedAt
-                        ? ` · ${o.placedAt.toLocaleDateString([], { month: "short", day: "numeric" })}`
-                        : ""}
-                    </p>
+                  <div className="flex flex-1 flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                    <div>
+                      <p className="font-semibold">{o.restaurantName}</p>
+                      <p className="text-muted-foreground text-sm">
+                        Order #{o.number}
+                        {o.placedAt ? `, ${formatDay(o.placedAt)}` : ""}
+                      </p>
+                    </div>
+                    <Chip
+                      tone={
+                        o.status === "delivered"
+                          ? "gray"
+                          : ["rejected", "cancelled", "failed"].includes(
+                                o.status,
+                              )
+                            ? "red"
+                            : "green"
+                      }
+                    >
+                      {STATUS[o.status] ?? ORDER_STATUS_LABEL[o.status]}
+                    </Chip>
                   </div>
-                  <Chip
-                    tone={
-                      o.status === "delivered"
-                        ? "gray"
-                        : ["rejected", "cancelled", "failed"].includes(o.status)
-                          ? "red"
-                          : "green"
-                    }
-                  >
-                    {o.status === "placed"
-                      ? "Sent to restaurant"
-                      : ORDER_STATUS_LABEL[o.status]}
-                  </Chip>
                   <span className="w-16 text-right tabular-nums">
                     {formatCents(o.totalCents)}
                   </span>
                 </Link>
                 {o.canOrderAgain ? (
-                  <div className="px-5 pb-4 sm:py-4 sm:pl-0">
+                  <div className="px-4 pb-4 sm:py-4 sm:pr-5 sm:pl-0">
                     <OrderAgain
                       orderId={o.id}
                       orderNumber={o.number}
@@ -70,7 +78,8 @@ function Orders() {
           </ul>
         ) : (
           <Empty title="You haven’t ordered yet">
-            <Link href="/" className="text-primary font-medium">
+            <p>Your orders show up here, so you can follow or repeat them.</p>
+            <Link href="/" className={buttonClass("primary", "md", "mt-4")}>
               Browse restaurants
             </Link>
           </Empty>
